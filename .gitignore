@@ -1,0 +1,6 @@
+node_modules/
+cdk.out/
+infra/lambda/package/
+*.pyc
+__pycache__/
+.env

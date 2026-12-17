@@ -1,0 +1,135 @@
+# Commercial S3 -> ESC S3 daily backup, deployed with CDK through GitHub OIDC. No AWS key is stored anywhere:
+# each job assumes a role whose trust accepts only this repo's main branch (scripts/setup-oidc.sh).
+name: deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CDK_DISABLE_VERSION_CHECK: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: infra/package-lock.json }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Build the Lambda package
+        run: |
+          pip install -q --target infra/lambda/package -r infra/lambda/requirements.txt
+          cp infra/lambda/handler.py infra/lambda/package/
+      - run: PYTHONPATH=package python -m unittest test_handler
+        working-directory: infra/lambda
+      - name: Test the Batch copy job
+        run: PYTHONPATH=../lambda/package python -m unittest test_copier
+        working-directory: infra/fargate
+      - run: npm ci --no-audit --no-fund && npx tsc --noEmit
+        working-directory: infra
+      - name: cdk synth with placeholder ids, nothing is deployed
+        working-directory: infra
+        env:
+          SRC_ACCOUNT_ID: "111111111111"
+          SRC_REGION: eu-central-1
+          DST_ACCOUNT_ID: "222222222222"
+          DST_REGION: eusc-de-east-1
+          ESC_ISSUER_HOST: 00000000-0000-0000-0000-000000000000.tokens.sts.global.api.amazonwebservices.eu
+        run: npx cdk synth -q
+
+  deploy-source:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: { group: esc-s3-backup-deploy, cancel-in-progress: false }
+    permissions: { contents: read, id-token: write }
+    env:
+      SRC_ACCOUNT_ID: ${{ vars.SRC_ACCOUNT_ID }}
+      SRC_REGION: ${{ vars.SRC_REGION }}
+      DST_ACCOUNT_ID: ${{ vars.DST_ACCOUNT_ID }}
+      DST_REGION: ${{ vars.DST_REGION }}
+      ESC_ISSUER_HOST: ${{ vars.ESC_ISSUER_HOST }}
+    steps:
+      # Repo variables are not masked in logs: mask the ids and the issuer host before any step prints them.
+      - name: Mask account ids and issuer host
+        run: |
+          for v in "$SRC_ACCOUNT_ID" "$DST_ACCOUNT_ID" "$ESC_ISSUER_HOST" "$ROLE_ARN"; do
+            if [ -n "$v" ]; then echo "::add-mask::$v"; fi
+          done
+        env:
+          ROLE_ARN: ${{ vars.SRC_AWS_ROLE_ARN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: infra/package-lock.json }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Build the Lambda package
+        run: |
+          pip install -q --target infra/lambda/package -r infra/lambda/requirements.txt
+          cp infra/lambda/handler.py infra/lambda/package/
+      - run: npm ci --no-audit --no-fund
+        working-directory: infra
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.SRC_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.SRC_REGION }}
+          audience: sts.amazonaws.com
+      - name: cdk deploy (commercial)
+        working-directory: infra
+        run: npx cdk deploy EscBackupSource --require-approval never --outputs-file outputs.json
+
+  deploy-dest:
+    needs: deploy-source
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: { group: esc-s3-backup-deploy-dest, cancel-in-progress: false }
+    permissions: { contents: read, id-token: write }
+    env:
+      SRC_ACCOUNT_ID: ${{ vars.SRC_ACCOUNT_ID }}
+      SRC_REGION: ${{ vars.SRC_REGION }}
+      DST_ACCOUNT_ID: ${{ vars.DST_ACCOUNT_ID }}
+      DST_REGION: ${{ vars.DST_REGION }}
+      ESC_ISSUER_HOST: ${{ vars.ESC_ISSUER_HOST }}
+    steps:
+      # Repo variables are not masked in logs: mask the ids and the issuer host before any step prints them.
+      - name: Mask account ids and issuer host
+        run: |
+          for v in "$SRC_ACCOUNT_ID" "$DST_ACCOUNT_ID" "$ESC_ISSUER_HOST" "$ROLE_ARN"; do
+            if [ -n "$v" ]; then echo "::add-mask::$v"; fi
+          done
+        env:
+          ROLE_ARN: ${{ vars.DST_AWS_ROLE_ARN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: infra/package-lock.json }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Build the Lambda package
+        run: |
+          pip install -q --target infra/lambda/package -r infra/lambda/requirements.txt
+          cp infra/lambda/handler.py infra/lambda/package/
+      - run: npm ci --no-audit --no-fund
+        working-directory: infra
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with: { platforms: arm64 }  # the job image is built for ARM64 (Graviton) on this x86 runner
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.DST_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.DST_REGION }}
+          audience: sts.amazonaws.com
+      - name: cdk deploy (ESC)
+        working-directory: infra
+        run: npx cdk deploy EscBackupDest --require-approval never --outputs-file outputs.json

@@ -1,0 +1,125 @@
+{
+ "Version": "2012-10-17",
+ "Statement": [
+  {
+   "Sid": "KmsCreate",
+   "Effect": "Allow",
+   "Action": [
+    "kms:CreateKey"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "KmsManage",
+   "Effect": "Allow",
+   "Action": [
+    "kms:DescribeKey",
+    "kms:EnableKeyRotation",
+    "kms:GetKeyRotationStatus",
+    "kms:GetKeyPolicy",
+    "kms:PutKeyPolicy",
+    "kms:ScheduleKeyDeletion",
+    "kms:CancelKeyDeletion",
+    "kms:TagResource",
+    "kms:UntagResource",
+    "kms:ListResourceTags",
+    "kms:UpdateKeyDescription"
+   ],
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
+  },
+  {
+   "Sid": "KmsAlias",
+   "Effect": "Allow",
+   "Action": [
+    "kms:CreateAlias",
+    "kms:DeleteAlias",
+    "kms:UpdateAlias"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:alias/esc-backup-*",
+    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
+   ]
+  },
+  {
+   "Sid": "S3Buckets",
+   "Effect": "Allow",
+   "Action": [
+    "s3:CreateBucket",
+    "s3:DeleteBucket",
+    "s3:GetBucket*",
+    "s3:PutBucket*",
+    "s3:PutEncryptionConfiguration",
+    "s3:GetEncryptionConfiguration",
+    "s3:PutLifecycleConfiguration",
+    "s3:GetLifecycleConfiguration",
+    "s3:PutAccelerateConfiguration",
+    "s3:ListBucket",
+    "s3:DeleteBucketPolicy"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:s3:::esc-backup-src-*",
+    "arn:${PARTITION}:s3:::escbackupsource-*"
+   ]
+  },
+  {
+   "Sid": "IamRoles",
+   "Effect": "Allow",
+   "Action": [
+    "iam:CreateRole",
+    "iam:DeleteRole",
+    "iam:GetRole",
+    "iam:UpdateRole",
+    "iam:UpdateAssumeRolePolicy",
+    "iam:PutRolePolicy",
+    "iam:DeleteRolePolicy",
+    "iam:GetRolePolicy",
+    "iam:TagRole",
+    "iam:UntagRole",
+    "iam:ListRolePolicies",
+    "iam:ListAttachedRolePolicies",
+    "iam:ListRoleTags"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-reader",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupSource-*"
+   ]
+  },
+  {
+   "Sid": "IamOidcProvider",
+   "Effect": "Allow",
+   "Action": [
+    "iam:CreateOpenIDConnectProvider",
+    "iam:DeleteOpenIDConnectProvider",
+    "iam:GetOpenIDConnectProvider",
+    "iam:TagOpenIDConnectProvider",
+    "iam:UntagOpenIDConnectProvider",
+    "iam:AddClientIDToOpenIDConnectProvider",
+    "iam:RemoveClientIDFromOpenIDConnectProvider",
+    "iam:UpdateOpenIDConnectProviderThumbprint",
+    "iam:ListOpenIDConnectProviderTags"
+   ],
+   "Resource": "arn:${PARTITION}:iam::${ACCOUNT}:oidc-provider/*.tokens.sts.*"
+  },
+  {
+   "Sid": "Sqs",
+   "Effect": "Allow",
+   "Action": [
+    "sqs:CreateQueue",
+    "sqs:DeleteQueue",
+    "sqs:GetQueueAttributes",
+    "sqs:GetQueueUrl",
+    "sqs:SetQueueAttributes",
+    "sqs:TagQueue",
+    "sqs:UntagQueue",
+    "sqs:ListQueueTags"
+   ],
+   "Resource": "arn:${PARTITION}:sqs:${REGION}:${ACCOUNT}:esc-backup-*"
+  },
+  {
+   "Sid": "BootstrapVersion",
+   "Effect": "Allow",
+   "Action": "ssm:GetParameters",
+   "Resource": "arn:${PARTITION}:ssm:${REGION}:${ACCOUNT}:parameter/cdk-bootstrap/escbkp/*"
+  }
+ ]
+}
