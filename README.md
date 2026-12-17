@@ -48,7 +48,7 @@ Fargate job -> STS (ESC) GetWebIdentityToken -> STS (commercial) AssumeRoleWithW
 
 ![Architecture of esc-s3-backup: an S3 bucket in the commercial partition is copied by AWS Batch jobs on Fargate in the AWS European Sovereign Cloud, using web identity federation instead of a long-term key](docs/architecture.png)
 
-Source of truth: [`docs/architecture.svg`](docs/architecture.svg), built by `python3 docs/build_diagram.py` with the official [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (copies in `docs/icons`). GitHub has no AWS icon, so it is drawn as a plain box. The partition boxes are not an official AWS group, so they are dashed grey.
+Source of truth: [`docs/architecture.svg`](docs/architecture.svg), built by `python3 docs/build_diagram.py` with the official [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (not stored in the repo; the SVG has them inlined). GitHub has no AWS icon, so it is drawn as a plain box. The partition boxes are not an official AWS group, so they are dashed grey.
 
 | Step | What happens |
 |---|---|
@@ -90,7 +90,7 @@ Why not DataSync: it cannot read an S3 bucket of another partition without a lon
 
 1. Enable outbound federation in the ESC account: `aws iam enable-outbound-web-identity-federation`.
 2. Run `SIDE=source PROFILE=my-commercial-admin ./scripts/setup-oidc.sh` and `SIDE=dest PROFILE=my-esc-admin ./scripts/setup-oidc.sh` (`PROFILE` is your AWS CLI admin profile for that side. It is required.).
-3. Set the repo variable `ESC_ISSUER_HOST` by hand (the issuer host of your ESC account). The script in step 2 sets the other variables (`SRC_*`, `DST_*`: account id, region, role ARN) for its side, so run it for both sides.
+3. Set the repo secret `ESC_ISSUER_HOST` by hand (`gh secret set ESC_ISSUER_HOST`) (the issuer host of your ESC account). The script in step 2 sets the other values (`SRC_*`, `DST_*`: account id and role ARN as secrets, region as a variable) for its side, so run it for both sides.
 4. Push to `main`. The deploy builds the job image (Docker, ARM64 through QEMU on the runner) and publishes it to the project's own ECR repository from the `escbkp` bootstrap.
 
 ## Cost estimate

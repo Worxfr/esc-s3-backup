@@ -54,20 +54,14 @@ jobs:
     concurrency: { group: esc-s3-backup-deploy, cancel-in-progress: false }
     permissions: { contents: read, id-token: write }
     env:
-      SRC_ACCOUNT_ID: ${{ vars.SRC_ACCOUNT_ID }}
+      SRC_ACCOUNT_ID: ${{ secrets.SRC_ACCOUNT_ID }}
       SRC_REGION: ${{ vars.SRC_REGION }}
-      DST_ACCOUNT_ID: ${{ vars.DST_ACCOUNT_ID }}
+      DST_ACCOUNT_ID: ${{ secrets.DST_ACCOUNT_ID }}
       DST_REGION: ${{ vars.DST_REGION }}
-      ESC_ISSUER_HOST: ${{ vars.ESC_ISSUER_HOST }}
+      ESC_ISSUER_HOST: ${{ secrets.ESC_ISSUER_HOST }}
     steps:
-      # Repo variables are not masked in logs: mask the ids and the issuer host before any step prints them.
-      - name: Mask account ids and issuer host
-        run: |
-          for v in "$SRC_ACCOUNT_ID" "$DST_ACCOUNT_ID" "$ESC_ISSUER_HOST" "$ROLE_ARN"; do
-            if [ -n "$v" ]; then echo "::add-mask::$v"; fi
-          done
-        env:
-          ROLE_ARN: ${{ vars.SRC_AWS_ROLE_ARN }}
+      # The ids, the issuer host and the role ARN are repo secrets, so Actions masks them everywhere, including the step headers.
+      # A repo variable would be printed in clear in the env block of each step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -82,7 +76,7 @@ jobs:
         working-directory: infra
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.SRC_AWS_ROLE_ARN }}
+          role-to-assume: ${{ secrets.SRC_AWS_ROLE_ARN }}
           aws-region: ${{ vars.SRC_REGION }}
           audience: sts.amazonaws.com
       - name: cdk deploy (commercial)
@@ -97,20 +91,14 @@ jobs:
     concurrency: { group: esc-s3-backup-deploy-dest, cancel-in-progress: false }
     permissions: { contents: read, id-token: write }
     env:
-      SRC_ACCOUNT_ID: ${{ vars.SRC_ACCOUNT_ID }}
+      SRC_ACCOUNT_ID: ${{ secrets.SRC_ACCOUNT_ID }}
       SRC_REGION: ${{ vars.SRC_REGION }}
-      DST_ACCOUNT_ID: ${{ vars.DST_ACCOUNT_ID }}
+      DST_ACCOUNT_ID: ${{ secrets.DST_ACCOUNT_ID }}
       DST_REGION: ${{ vars.DST_REGION }}
-      ESC_ISSUER_HOST: ${{ vars.ESC_ISSUER_HOST }}
+      ESC_ISSUER_HOST: ${{ secrets.ESC_ISSUER_HOST }}
     steps:
-      # Repo variables are not masked in logs: mask the ids and the issuer host before any step prints them.
-      - name: Mask account ids and issuer host
-        run: |
-          for v in "$SRC_ACCOUNT_ID" "$DST_ACCOUNT_ID" "$ESC_ISSUER_HOST" "$ROLE_ARN"; do
-            if [ -n "$v" ]; then echo "::add-mask::$v"; fi
-          done
-        env:
-          ROLE_ARN: ${{ vars.DST_AWS_ROLE_ARN }}
+      # The ids, the issuer host and the role ARN are repo secrets, so Actions masks them everywhere, including the step headers.
+      # A repo variable would be printed in clear in the env block of each step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -127,7 +115,7 @@ jobs:
         with: { platforms: arm64 }  # the job image is built for ARM64 (Graviton) on this x86 runner
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.DST_AWS_ROLE_ARN }}
+          role-to-assume: ${{ secrets.DST_AWS_ROLE_ARN }}
           aws-region: ${{ vars.DST_REGION }}
           audience: sts.amazonaws.com
       - name: cdk deploy (ESC)

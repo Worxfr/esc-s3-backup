@@ -6,6 +6,9 @@ updates:
   - package-ecosystem: npm
     directory: /infra
     schedule: { interval: weekly }
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: pip
     directory: /infra/lambda
     schedule: { interval: weekly }

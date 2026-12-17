@@ -61,8 +61,8 @@ fi
   npx cdk bootstrap "aws://$ACCOUNT/$REGION" --qualifier $QUALIFIER --toolkit-stack-name CDKToolkit-$QUALIFIER \
   --cloudformation-execution-policies "$EXEC_ARN" --profile "$PROFILE")
 
-# Repo variables (none is a credential).
-gh variable set ${VP}_AWS_ROLE_ARN --repo "$REPO" --body "$ROLE_ARN"
-gh variable set ${VP}_ACCOUNT_ID   --repo "$REPO" --body "$ACCOUNT"
+# Ids and ARN go in repo secrets (not credentials, but Actions masks secrets in logs); the region is a plain variable.
+gh secret set ${VP}_AWS_ROLE_ARN --repo "$REPO" --body "$ROLE_ARN"
+gh secret set ${VP}_ACCOUNT_ID   --repo "$REPO" --body "$ACCOUNT"
 gh variable set ${VP}_REGION       --repo "$REPO" --body "$REGION"
 echo "role=$ROLE_ARN"
