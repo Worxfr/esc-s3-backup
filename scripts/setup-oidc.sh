@@ -43,10 +43,19 @@ fi
 $AWS iam put-role-policy --role-name $ROLE --policy-name deploy --policy-document "$POLICY"
 ROLE_ARN=$($AWS iam get-role --role-name $ROLE --query Role.Arn --output text)
 
+# The dest boundary lets a role change security group rules only inside the project VPC (condition ec2:Vpc). The VPC id is
+# looked up by its Project tag. shortcut: before the first deploy no VPC exists, so the id is a wildcard (any VPC of the account
+# in this region). Run this script again after the first deploy, and after any replacement of the VPC, to pin it.
+VPC_ID='vpc-*'
+if [ "$SIDE" = dest ]; then
+  found=$($AWS ec2 describe-vpcs --filters Name=tag:Project,Values=esc-s3-backup --query 'Vpcs[0].VpcId' --output text 2>/dev/null || true)
+  case "$found" in vpc-*) VPC_ID=$found ;; esac
+fi
+
 # Create or update a managed policy from a JSON file (keeps at most 5 versions).
 put_policy() { # name file description
   local arn=arn:$PARTITION:iam::$ACCOUNT:policy/$1 json
-  json=$(sed "s/\${PARTITION}/$PARTITION/g;s/\${ACCOUNT}/$ACCOUNT/g;s/\${REGION}/$REGION/g" "$2")
+  json=$(sed "s/\${PARTITION}/$PARTITION/g;s/\${ACCOUNT}/$ACCOUNT/g;s/\${REGION}/$REGION/g;s/\${VPC_ID}/$VPC_ID/g" "$2")
   if $AWS iam get-policy --policy-arn "$arn" >/dev/null 2>&1; then
     if [ "$($AWS iam list-policy-versions --policy-arn "$arn" --query 'length(Versions)' --output text)" -ge 5 ]; then
       $AWS iam delete-policy-version --policy-arn "$arn" \

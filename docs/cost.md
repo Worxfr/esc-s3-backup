@@ -47,12 +47,15 @@ The EventBridge rule starts the dispatcher Lambda every minute: 60 x 24 x 30 = 4
 | Dispatcher Lambda duration | 43,200 x 1 s x 0.25 GB = 10,800 GB-s x 0.0000131582 | 0.14 |
 | Dispatcher Lambda requests | 43,200 x 0.1974 per million | 0.01 |
 | Daily full job (empty bucket) | 30 x 120 s x EUR 0.0000138206 per job-second (1 vCPU + 2 GB + 1 IPv4) | 0.05 |
-| KMS keys (source, backup, log) | 0.93 + 1.00 + 1.00 | 2.93 |
+| KMS keys (source, backup, log), first year | 0.93 + 1.00 + 1.00 | 2.93 |
 | SQS | 43,200 queue-depth requests x USD 0.40 per million | 0.02 |
 | CloudWatch | 2 alarms + about 0.04 GB of logs | 0.12 |
 | VPC flow logs | only the daily full job runs in the VPC: 30 x 4 KB, under 1 MB | 0.01 |
 | Storage, transfer, SNS, EventBridge, Batch | empty bucket, no alarm | 0.00 |
-| **Floor** | | **about 3.28** |
+| **Floor, first year** | | **about 3.28** |
+
+All three keys rotate automatically. KMS bills the first and the second rotation of a key at one more key price each (EUR 1 a month in the ESC, USD 1 a month commercial), then stops. After one year the keys cost EUR 5.87 a month (2.93 + 0.93 + 2 x 1.00) and from the second rotation on EUR 8.80 (3 x 0.93 + 2 x 3 x 1.00 = 2.80 + 6.00). The floor is then about EUR 9.15 a month instead of 3.28. A key that is scheduled for deletion costs nothing; a key left behind costs its full price.
+
 
 The job second price is EUR 0.00001021 (vCPU) + 2 x 0.00000112 (GB) + 0.004934 / 3600 (public IPv4) = EUR 0.0000138206, so EUR 0.0497 per job-hour. Fargate bills per second, with a minimum of one minute: one job costs at least EUR 0.00083.
 
@@ -89,12 +92,12 @@ Assumptions:
 | One-off initial copy (transfer + requests + 1 s of Fargate per object) | €1.07 | €10.65 | €108.70 |
 
 Reading the table:
-- At 100 new files a day the jobs are the largest item (about 52 %). The fixed floor is about EUR 3.28 (3 KMS keys: EUR 2.93).
+- At 100 new files a day the jobs are the largest item (about 52 %). The fixed floor is about EUR 3.28 in the first year (3 KMS keys: EUR 2.93) and about EUR 9.15 from the second key rotation on (3 KMS keys: EUR 8.80).
 - From about 700 new files a day, a queue job is running all day. Then the Fargate line stays at EUR 35.82 a month (1 vCPU, 2 GB, one public IPv4 address, 30 days). Fewer, larger copies cost less per object.
 - At 1 TB the data transfer out, the storage on both sides and the daily scan matter most.
 - The 100 GB of free transfer a month is not applied. With it, the 100 GB and 1 TB cases are cheaper by up to EUR 8.40.
 - A very large copy costs Fargate time only: for example a 100 GB object at 100 MB/s runs about 17 minutes, about EUR 0.02 (17 x 60 s x EUR 0.0000138206). The speed is an assumption, not a measurement.
-- Charges that are not in the model: user traffic on the source bucket, source versions of the data other than overwrites, ECR image storage, a retried job (each attempt is billed), and KMS key rotation fees.
+- Charges that are not in the model: user traffic on the source bucket, source versions of the data other than overwrites, ECR image storage, a retried job (each attempt is billed).
 
 ## Optimising the cost with S3 storage classes
 

@@ -106,6 +106,8 @@ export class DestStack extends cdk.Stack {
     lockedActions(this.partition, this.account, this.region, 'OnlyBreakGlassTouchesThePolicy', [
       's3:PutBucketPolicy', 's3:DeleteBucketPolicy', 's3:PutBucketObjectLockConfiguration',
     ], [backup.bucketArn]).forEach((st) => backup.addToResourcePolicy(st));
+    // Deleting the stack must keep the bucket policy: it holds the lock denies and the TLS-only rule of the retained bucket.
+    backup.policy?.applyRemovalPolicy(cdk.RemovalPolicy.RETAIN);
 
     const stsToken = (r: iam.Role) =>
       r.addToPolicy(
