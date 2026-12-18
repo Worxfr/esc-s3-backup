@@ -64,9 +64,15 @@ BOUNDARY=esc-s3-backup-$SIDE-boundary
 BOUNDARY_ARN=arn:$PARTITION:iam::$ACCOUNT:policy/$BOUNDARY
 put_policy $BOUNDARY "$POLICIES/$SIDE-boundary.json" "Permissions boundary for the esc-s3-backup $SIDE roles"
 
-# Dedicated least-privilege CloudFormation execution policy for this side only.
-put_policy $EXEC_POLICY "$POLICIES/$SIDE-cfn-exec.json" "CloudFormation execution policy for the esc-s3-backup $SIDE stack only"
-EXEC_ARN=arn:$PARTITION:iam::$ACCOUNT:policy/$EXEC_POLICY
+# Dedicated least-privilege CloudFormation execution policies for this side only (one policy holds 6144 characters at most,
+# so a side may have several files: <side>-cfn-exec.json, <side>-cfn-exec-2.json, ...).
+EXEC_ARNS=""
+for file in "$POLICIES/$SIDE-cfn-exec.json" "$POLICIES"/$SIDE-cfn-exec-[0-9].json; do
+  [ -f "$file" ] || continue
+  suffix=$(basename "$file" .json); suffix=${suffix#$SIDE-cfn-exec}
+  put_policy "$EXEC_POLICY$suffix" "$file" "CloudFormation execution policy for the esc-s3-backup $SIDE stack only"
+  EXEC_ARNS="${EXEC_ARNS:+$EXEC_ARNS,}arn:$PARTITION:iam::$ACCOUNT:policy/$EXEC_POLICY$suffix"
+done
 
 # Roles that already exist (from an earlier deploy) get the boundary now: the exec role may only update bounded roles.
 for r in $($AWS iam list-roles --query "Roles[?starts_with(RoleName,'esc-backup-')||starts_with(RoleName,'EscBackup')].RoleName" --output text); do
@@ -77,7 +83,7 @@ done
 # Dummy values: bootstrap only needs the app to exist, not to synthesize.
 (cd "$(dirname "$0")/../infra" && SRC_ACCOUNT_ID=0 SRC_REGION=x DST_ACCOUNT_ID=0 DST_REGION=x ESC_ISSUER_HOST=x \
   npx cdk bootstrap "aws://$ACCOUNT/$REGION" --qualifier $QUALIFIER --toolkit-stack-name CDKToolkit-$QUALIFIER \
-  --cloudformation-execution-policies "$EXEC_ARN" --profile "$PROFILE")
+  --cloudformation-execution-policies "$EXEC_ARNS" --profile "$PROFILE")
 
 # Scan the container images on push (the bootstrap template of older CLI versions leaves it off). Absent on the first run.
 $AWS ecr put-image-scanning-configuration --repository-name "cdk-$QUALIFIER-container-assets-$ACCOUNT-$REGION" \

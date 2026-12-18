@@ -15,6 +15,15 @@ def load(name):
         return json.load(f)["Statement"]
 
 
+def exec_statements(side):
+    out = []
+    for f in sorted(glob.glob(os.path.join(HERE, "policies", f"{side}-cfn-exec*.json"))):
+        out += load(os.path.basename(f))
+        size = len(json.dumps(load(os.path.basename(f)), separators=(",", ":")))
+        assert size < 5800, f"{f}: {size} characters, the IAM limit is 6144 after the ids are filled in"
+    return out
+
+
 def acts(s):
     a = s["Action"]
     return {a} if isinstance(a, str) else set(a)
@@ -24,7 +33,7 @@ class ExecPolicies(unittest.TestCase):
     def test_roles_need_the_boundary_and_pass_role_needs_a_service(self):
         for side in ("source", "dest"):
             boundary = f"policy/esc-s3-backup-{side}-boundary"
-            for s in load(f"{side}-cfn-exec.json"):
+            for s in exec_statements(side):
                 if s["Effect"] != "Allow":
                     continue
                 a = acts(s)
@@ -38,7 +47,7 @@ class ExecPolicies(unittest.TestCase):
 
     def test_kms_and_ec2_writes_are_scoped_by_tag(self):
         for side in ("source", "dest"):
-            for s in load(f"{side}-cfn-exec.json"):
+            for s in exec_statements(side):
                 if s["Effect"] != "Allow":
                     continue
                 a = acts(s)
