@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Builds docs/architecture.svg (and the PNG when cairosvg is installed).
 
-Icons in docs/icons are from the official AWS Architecture Icons package.
+Icons are read from docs/icons/<name>.svg. They are not stored in the repo: download the
+AWS Architecture Icons package from AWS, read its terms, and copy the files you need there.
+docs/architecture.svg already has them inlined, so it needs no other file.
 Usage: python3 docs/build_diagram.py
 """
 import os, re
