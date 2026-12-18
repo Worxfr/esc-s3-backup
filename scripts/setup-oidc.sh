@@ -1,7 +1,8 @@
 #!/bin/bash
-# One-time setup per account, run by an admin: GitHub OIDC -> IAM deploy role, own CDK bootstrap, repo variables.
-# Usage: SIDE=source PROFILE=my-commercial-admin ./scripts/setup-oidc.sh   (commercial account)
-#        SIDE=dest   PROFILE=my-esc-admin ./scripts/setup-oidc.sh   (ESC account)
+# One-time setup per account, run by an admin: GitHub OIDC -> IAM deploy role, own CDK bootstrap, repo secrets and variables.
+# Usage: REPO=<you>/<repo> SIDE=source PROFILE=my-commercial-admin ./scripts/setup-oidc.sh   (commercial account)
+#        REPO=<you>/<repo> SIDE=dest   PROFILE=my-esc-admin ./scripts/setup-oidc.sh   (ESC account)
+# Needs: aws CLI v2, gh (logged in, admin of the repo), Node 22 and `cd infra && npm ci` done first (the script runs cdk bootstrap).
 # Idempotent. The deploy role can only assume this project's CDK bootstrap roles. No static AWS key is created.
 # The shared hnb659fds bootstrap and any shared exec policy are never used or changed.
 set -euo pipefail
@@ -26,7 +27,7 @@ if ! $AWS iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROV
   $AWS iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
 fi
 
-# Only a job of the `production` environment of this repo may deploy (the environment needs a reviewer and allows main only).
+# Only a job of the `production` environment of this repo may deploy (the environment allows main only; a required reviewer is optional).
 # GitHub may send the subject with immutable ids: trust both spellings.
 OWNER_ID=$(gh api "repos/$REPO" --jq .owner.id); REPO_ID=$(gh api "repos/$REPO" --jq .id)
 SUBS="[\"repo:$REPO:environment:production\",\"repo:${REPO%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID:environment:production\"]"

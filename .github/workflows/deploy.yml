@@ -1,6 +1,6 @@
 # Commercial S3 -> ESC S3 daily backup, deployed with CDK through GitHub OIDC. No AWS key is stored anywhere:
 # each deploy job assumes a role whose trust accepts only this repo's `production` environment (scripts/setup-oidc.sh).
-# The environment needs a reviewer's approval and allows the main branch only. All installs run in the `test` job, which has
+# The environment allows the main branch only (a required reviewer is optional). All installs run in the `test` job, which has
 # no id-token permission; the deploy jobs only unpack its artifact.
 name: deploy
 

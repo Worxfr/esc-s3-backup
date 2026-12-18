@@ -1,7 +1,10 @@
 import * as cdk from 'aws-cdk-lib';
+import * as cw from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 import { NAMES, protectKey } from './names';
@@ -57,7 +60,8 @@ export class SourceStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
-    // New-file events: S3 -> SQS. The ESC dispatcher Lambda reads its depth every minute and starts a Batch job that drains it, with the reader role.
+    // New-file events: S3 -> SQS. The ESC dispatcher Lambda reads its depth every minute (role esc-backup-dispatch-reader) and starts a Batch job.
+    // The job drains the queue with the reader role.
     const dlq = new sqs.Queue(this, 'EventsDlq', {
       queueName: `${NAMES.queue}-dlq`,
       encryption: sqs.QueueEncryption.SQS_MANAGED,
@@ -69,7 +73,7 @@ export class SourceStack extends cdk.Stack {
       encryption: sqs.QueueEncryption.SQS_MANAGED,
       enforceSSL: true,
       retentionPeriod: cdk.Duration.days(4),
-      visibilityTimeout: cdk.Duration.minutes(15), // as long as the copy function may run
+      visibilityTimeout: cdk.Duration.minutes(15), // longer than the 15 minutes the Batch job asks for per message (copier.py VISIBILITY, extended while it copies)
       deadLetterQueue: { queue: dlq, maxReceiveCount: 5 },
     });
     queue.addToResourcePolicy(
@@ -85,6 +89,20 @@ export class SourceStack extends cdk.Stack {
         },
       }),
     );
+    // A message that failed 5 times lands in the DLQ. The ESC topic cannot be used from here (another partition), so this
+    // account has its own topic. Subscribe to it: see "Deploy it yourself" in the README.
+    const alerts = new sns.Topic(this, 'Alerts', { topicName: 'esc-backup-src-alerts', enforceSSL: true });
+    new cw.Alarm(this, 'DlqNotEmpty', {
+      alarmName: 'esc-backup-dlq-not-empty',
+      alarmDescription: 'A new-file event failed 5 times. The daily full scan still copies the file. Look at the Batch job logs.',
+      metric: dlq.metricApproximateNumberOfMessagesVisible({ period: cdk.Duration.minutes(5), statistic: 'Maximum' }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cw.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(new cwActions.SnsAction(alerts));
+    new cdk.CfnOutput(this, 'AlertsTopicArn', { value: alerts.topicArn });
+
     // Plain property instead of bucket.addEventNotification: that one adds a helper Lambda and IAM role.
     const cfnBucket = bucket.node.defaultChild as s3.CfnBucket;
     cfnBucket.notificationConfiguration = {

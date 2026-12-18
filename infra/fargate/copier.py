@@ -100,6 +100,15 @@ def read_range(source, key, etag, start, end):
         time.sleep(2 ** attempt)
 
 
+def head_source(source, key):
+    try:
+        return source.get().s3.head_object(Bucket=SRC_BUCKET, Key=key)
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return None
+        raise
+
+
 def copy_one(source, dst, key, etag, size):
     """Copy one object. Returns the bytes copied, or None when the backup already has this content."""
     if not needs_copy(dst, key, etag, size):
@@ -108,13 +117,19 @@ def copy_one(source, dst, key, etag, size):
         Bucket=DST_BUCKET, Key=key, ServerSideEncryption="aws:kms", SSEKMSKeyId=DST_KMS_KEY_ARN,
         ChecksumAlgorithm="SHA256",
     )
-    meta = {"src-etag": etag}
+    head = head_source(source, key)
+    if head is None:
+        return None  # deleted at the source since the listing: nothing to copy
+    # Keep the content type and the user metadata of the source. src-etag is ours and wins on a name clash.
+    common["Metadata"] = {**head.get("Metadata", {}), "src-etag": etag}
+    if head.get("ContentType"):
+        common["ContentType"] = head["ContentType"]
     ps = part_size(size)
     if size <= ps:
         body = read_range(source, key, etag, 0, size - 1) if size else b""
-        dst.put_object(Body=body, Metadata=meta, **common)
+        dst.put_object(Body=body, **common)
         return size
-    upload = dst.create_multipart_upload(Metadata=meta, **common)
+    upload = dst.create_multipart_upload(**common)
     parts = []
     try:
         for n, start in enumerate(range(0, size, ps), 1):
@@ -162,15 +177,6 @@ class Heartbeat:
 
     def __exit__(self, *a):
         self.stop.set()
-
-
-def head_source(source, key):
-    try:
-        return source.get().s3.head_object(Bucket=SRC_BUCKET, Key=key)
-    except ClientError as e:
-        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
-            return None
-        raise
 
 
 def queue_mode(source, dst):

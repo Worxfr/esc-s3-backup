@@ -166,6 +166,33 @@
    "Resource": "arn:${PARTITION}:sqs:${REGION}:${ACCOUNT}:esc-backup-*"
   },
   {
+   "Sid": "AlertsSnsCw",
+   "Effect": "Allow",
+   "Action": [
+    "sns:CreateTopic",
+    "sns:DeleteTopic",
+    "sns:GetTopicAttributes",
+    "sns:SetTopicAttributes",
+    "sns:TagResource",
+    "sns:UntagResource",
+    "sns:ListTagsForResource"
+   ],
+   "Resource": "arn:${PARTITION}:sns:${REGION}:${ACCOUNT}:esc-backup-*"
+  },
+  {
+   "Sid": "DlqAlarm",
+   "Effect": "Allow",
+   "Action": [
+    "cloudwatch:PutMetricAlarm",
+    "cloudwatch:DeleteAlarms",
+    "cloudwatch:DescribeAlarms",
+    "cloudwatch:TagResource",
+    "cloudwatch:UntagResource",
+    "cloudwatch:ListTagsForResource"
+   ],
+   "Resource": "arn:${PARTITION}:cloudwatch:${REGION}:${ACCOUNT}:alarm:esc-backup-*"
+  },
+  {
    "Sid": "BootstrapVersion",
    "Effect": "Allow",
    "Action": "ssm:GetParameters",
