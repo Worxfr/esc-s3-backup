@@ -5,23 +5,12 @@
    "Sid": "AllowedForProjectRoles",
    "Effect": "Allow",
    "Action": [
-    "s3:*",
-    "kms:Decrypt",
-    "kms:DescribeKey",
-    "kms:Encrypt",
-    "kms:GenerateDataKey*",
-    "kms:ReEncrypt*",
-    "sts:GetWebIdentityToken",
-    "batch:SubmitJob",
     "batch:ListJobs",
     "logs:CreateLogStream",
     "logs:PutLogEvents",
     "logs:DescribeLogStreams",
     "logs:DescribeLogGroups",
     "ecr:GetAuthorizationToken",
-    "ecr:BatchCheckLayerAvailability",
-    "ecr:GetDownloadUrlForLayer",
-    "ecr:BatchGetImage",
     "ec2:DescribeSecurityGroups",
     "ec2:RevokeSecurityGroupIngress",
     "ec2:RevokeSecurityGroupEgress",
@@ -29,6 +18,67 @@
     "ec2:AuthorizeSecurityGroupEgress"
    ],
    "Resource": "*"
+  },
+  {
+   "Sid": "S3ProjectBuckets",
+   "Effect": "Allow",
+   "Action": "s3:*",
+   "Resource": [
+    "arn:${PARTITION}:s3:::esc-backup-dst-*",
+    "arn:${PARTITION}:s3:::esc-backup-dst-*/*"
+   ]
+  },
+  {
+   "Sid": "KmsProjectKeys",
+   "Effect": "Allow",
+   "Action": [
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:Encrypt",
+    "kms:GenerateDataKey*",
+    "kms:ReEncrypt*"
+   ],
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
+  },
+  {
+   "Sid": "TokenForTheCommercialRoleOnly",
+   "Effect": "Allow",
+   "Action": "sts:GetWebIdentityToken",
+   "Resource": "*",
+   "Condition": {
+    "ForAllValues:StringEquals": {
+     "sts:IdentityTokenAudience": [
+      "esc-s3-backup"
+     ]
+    },
+    "Null": {
+     "sts:IdentityTokenAudience": "false"
+    }
+   }
+  },
+  {
+   "Sid": "SubmitProjectJobs",
+   "Effect": "Allow",
+   "Action": "batch:SubmitJob",
+   "Resource": [
+    "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:job-queue/esc-backup-*",
+    "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:job-definition/esc-backup-*"
+   ]
+  },
+  {
+   "Sid": "EcrProjectImages",
+   "Effect": "Allow",
+   "Action": [
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:BatchGetImage"
+   ],
+   "Resource": "arn:${PARTITION}:ecr:${REGION}:${ACCOUNT}:repository/cdk-escbkp-container-assets-*"
   },
   {
    "Sid": "NeverIam",

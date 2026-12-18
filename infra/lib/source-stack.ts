@@ -30,7 +30,7 @@ export class SourceStack extends cdk.Stack {
 
     // The key cannot be scheduled for deletion, disabled or re-policied, except by the CloudFormation execution role
     // (it needs this to deploy) and the break-glass role. See "Break-glass" in the README.
-    key.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    protectKey(this.partition, this.account, this.region).forEach((st) => key.addToResourcePolicy(st));
     iam.PermissionsBoundary.of(this).apply(
       iam.ManagedPolicy.fromManagedPolicyName(this, 'Boundary', NAMES.boundary('source')),
     );

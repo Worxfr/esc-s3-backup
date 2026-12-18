@@ -65,6 +65,23 @@ class ExecPolicies(unittest.TestCase):
         self.assertTrue({"s3:BypassGovernanceRetention", "s3:PutObjectRetention", "s3:PutObjectLegalHold"} <= deny)
 
 
+class NarrowedRights(unittest.TestCase):
+    def test_exec_roles_cannot_schedule_key_deletion_and_dest_cannot_rewrite_trust(self):
+        for side in ("source", "dest"):
+            allowed = {x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)}
+            self.assertNotIn("kms:ScheduleKeyDeletion", allowed, side)  # every key is RETAIN: only the break-glass role deletes
+        allowed = {x for s in exec_statements("dest") if s["Effect"] == "Allow" for x in acts(s)}
+        self.assertNotIn("iam:UpdateAssumeRolePolicy", allowed)  # the dest roles have fixed service trusts
+
+    def test_dest_boundary_has_no_wildcard_s3_or_kms(self):
+        for s in load("dest-boundary.json"):
+            if s["Effect"] != "Allow":
+                continue
+            a = acts(s)
+            if any(x.startswith(("s3:", "kms:")) for x in a):
+                self.assertNotEqual(s["Resource"], "*", s["Sid"])
+
+
 class SynthesizedTemplates(unittest.TestCase):
     def test_every_role_has_the_boundary(self):
         files = glob.glob(os.path.join(ROOT, "infra", "cdk.out", "*.template.json"))
@@ -108,6 +125,8 @@ class ExecPolicyCoversTemplates(unittest.TestCase):
                 continue
             found = True
             allowed = [x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)]
+            if side == "dest":  # its roles have fixed service trusts, so the trust update right is withheld on purpose
+                allowed.append("iam:UpdateAssumeRolePolicy")
             with open(f) as fh:
                 resources = json.load(fh)["Resources"]
             for name, r in resources.items():

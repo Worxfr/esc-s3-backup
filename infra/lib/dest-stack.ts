@@ -15,7 +15,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
-import { NAMES, protectKey, queueUrl } from './names';
+import { NAMES, lockedActions, protectKey, queueUrl } from './names';
 
 export interface DestProps extends cdk.StackProps {
   srcAccount: string;
@@ -43,7 +43,7 @@ export class DestStack extends cdk.Stack {
 
     // Nobody but the CloudFormation execution role and the break-glass role may schedule this key for deletion, disable it
     // or replace its policy. See "Break-glass" in the README.
-    key.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    protectKey(this.partition, this.account, this.region).forEach((st) => key.addToResourcePolicy(st));
     // A second key for the log groups, so the CloudWatch Logs service never gets access to the backup key.
     const logKey = new kms.Key(this, 'LogKey', {
       alias: 'alias/esc-backup-logs',
@@ -51,7 +51,7 @@ export class DestStack extends cdk.Stack {
       description: 'Encrypts the log groups of the ESC backup',
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
-    logKey.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    protectKey(this.partition, this.account, this.region).forEach((st) => logKey.addToResourcePolicy(st));
     // CloudWatch Logs encrypts with the key on behalf of this account's log groups only. A LogGroup with encryptionKey
     // does not add this grant, and without it the log group update fails ("KMS key ... not allowed").
     logKey.addToResourcePolicy(
@@ -97,20 +97,15 @@ export class DestStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
-    // Governance mode stays (compliance mode would block cleaning up the demo). Only the break-glass role may shorten or
-    // bypass the lock, change retention or place a legal hold.
-    backup.addToResourcePolicy(
-      new iam.PolicyStatement({
-        sid: 'OnlyBreakGlassTouchesTheLock',
-        effect: iam.Effect.DENY,
-        principals: [new iam.AnyPrincipal()],
-        actions: ['s3:BypassGovernanceRetention', 's3:PutObjectRetention', 's3:PutObjectLegalHold'],
-        resources: [backup.arnForObjects('*')],
-        conditions: {
-          ArnNotLike: { 'aws:PrincipalArn': `arn:${this.partition}:iam::${this.account}:role/${NAMES.breakGlassRole}` },
-        },
-      }),
-    );
+    // Governance mode stays (compliance mode would block cleaning up the demo). Only the CloudFormation execution role and
+    // the break-glass role may shorten or bypass the lock, change retention, place a legal hold, or change the bucket policy
+    // (without that last rule, an admin could remove these denies first).
+    lockedActions(this.partition, this.account, this.region, 'OnlyBreakGlassTouchesTheLock', [
+      's3:BypassGovernanceRetention', 's3:PutObjectRetention', 's3:PutObjectLegalHold',
+    ], [backup.arnForObjects('*')]).forEach((st) => backup.addToResourcePolicy(st));
+    lockedActions(this.partition, this.account, this.region, 'OnlyBreakGlassTouchesThePolicy', [
+      's3:PutBucketPolicy', 's3:DeleteBucketPolicy', 's3:PutBucketObjectLockConfiguration',
+    ], [backup.bucketArn]).forEach((st) => backup.addToResourcePolicy(st));
 
     const stsToken = (r: iam.Role) =>
       r.addToPolicy(
@@ -120,6 +115,7 @@ export class DestStack extends cdk.Stack {
           resources: ['*'],
           conditions: {
             'ForAllValues:StringEquals': { 'sts:IdentityTokenAudience': [NAMES.audience] },
+            Null: { 'sts:IdentityTokenAudience': 'false' }, // ForAllValues is also true when the key is absent
             NumericLessThanEquals: { 'sts:DurationSeconds': 300 },
             StringEquals: { 'sts:SigningAlgorithm': 'ES384' },
           },
