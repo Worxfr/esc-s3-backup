@@ -52,6 +52,21 @@ export class DestStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
     logKey.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    // CloudWatch Logs encrypts with the key on behalf of this account's log groups only. A LogGroup with encryptionKey
+    // does not add this grant, and without it the log group update fails ("KMS key ... not allowed").
+    logKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: 'CloudWatchLogsUse',
+        principals: [new iam.ServicePrincipal(`logs.${this.region}.amazonaws.com`)],
+        actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
+        resources: ['*'],
+        conditions: {
+          ArnLike: {
+            'kms:EncryptionContext:aws:logs:arn': `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:*`,
+          },
+        },
+      }),
+    );
     // Every role this stack creates carries the boundary (created by scripts/setup-oidc.sh): no role of this stack can ever
     // gain IAM, Organizations or Object Lock bypass rights, whatever its policy says.
     iam.PermissionsBoundary.of(this).apply(iam.ManagedPolicy.fromManagedPolicyName(this, 'Boundary', NAMES.boundary('dest')));
