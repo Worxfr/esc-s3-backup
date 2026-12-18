@@ -1,0 +1,6 @@
+# Every change needs a review request to the maintainer. The infrastructure, the IAM policies and the workflows are listed
+# on purpose: they decide what gets deployed.
+*                @Worxfr
+/infra/          @Worxfr
+/scripts/        @Worxfr
+/.github/        @Worxfr

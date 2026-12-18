@@ -93,14 +93,26 @@ Why not DataSync: it cannot read an S3 bucket of another partition without a lon
 - The CloudFormation execution role cannot make an admin role. It can create or change a role only if the role carries the permissions boundary `esc-s3-backup-<side>-boundary` (made by `scripts/setup-oidc.sh`). The boundary denies `iam:*`, and on the ESC side it denies deletes and Object Lock changes. CDK puts the boundary on every role. KMS, EC2 and Batch rights of that role are limited by the `Project` tag or the `esc-backup-*` name, and `iam:PassRole` is limited by `iam:PassedToService`.
 - The reader role `esc-backup-reader` trusts only the ESC job role (`sub`), one audience and one source region. It is read-only, with an explicit deny on writes. The dispatcher Lambda role has its own commercial role, `esc-backup-dispatch-reader`, which can only read the queue depth. The trust is on the role ARN in the token `sub`: an ESC admin who recreates the job role could assume the reader. The token has no role id claim, so this is accepted here. Use an ESC service control policy in production.
 - Only the job role writes the backup bucket. It only adds copies. An explicit deny blocks deletes, lock changes, retention changes and legal holds. The Lambda role cannot write any object.
-- Object Lock stays in governance mode (30 days), so the demo can be cleaned up. The bucket policy denies `s3:BypassGovernanceRetention`, `s3:PutObjectRetention` and `s3:PutObjectLegalHold` to everyone except the break-glass role. The KMS key policies (backup key, log key, source key) deny `kms:ScheduleKeyDeletion`, `kms:PutKeyPolicy` and `kms:DisableKey` to everyone except the CloudFormation execution role and the break-glass role. See Break-glass below.
+- Object Lock stays in governance mode (30 days), so the demo can be cleaned up. The bucket policy denies `s3:BypassGovernanceRetention`, `s3:PutObjectRetention` and `s3:PutObjectLegalHold` on objects, and `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy` and `s3:PutBucketObjectLockConfiguration` on the bucket, to everyone except the CloudFormation execution role and the break-glass role. The KMS key policies (backup key, log key, source key) deny `kms:ScheduleKeyDeletion`, `kms:PutKeyPolicy` and `kms:DisableKey` the same way. The CloudFormation execution role has no `kms:ScheduleKeyDeletion`, and on the ESC side it has no `iam:UpdateAssumeRolePolicy` (the roles have fixed service trusts). See Break-glass below.
 - Logs: the log groups are KMS-encrypted. The ESC VPC has an S3 gateway endpoint and flow logs (30 days, encrypted). The default security group has no rules. The container has a read-only root file system, and its base image is pinned by digest.
 - Network: the job runs in public subnets of its own VPC, with a public IPv4 address. There is no NAT gateway, because it costs money all day. The security group has no inbound rule and allows outbound 443 only. The trade-off: a public address per running job (billed per hour). Only S3 has a private path (the gateway endpoint). The public address stays for now. For production, use private subnets with interface endpoints (ECR, logs, STS, Batch) and restrict the egress.
 - Buckets: KMS, versioning, public access blocked, TLS only, access logs. Actions are pinned by SHA.
+- Deploy model (one maintainer): the `main` branch needs a pull request and the checks `test` and `gitleaks`, with 0 approvals, and the repo admin can bypass this. The `production` environment has no required reviewer, by the owner's choice, so a merge to `main` deploys by itself. Whoever can merge to `main` can therefore change the infrastructure code and deploy it, within the limits of the boundary and the exec policies above. With several maintainers, ask for 1 or more approvals, remove the admin bypass, add a required reviewer on `production`, and keep [`CODEOWNERS`](.github/CODEOWNERS) on `infra/`, `scripts/` and `.github/`.
 
 ## Break-glass
 
-One IAM role name, `esc-backup-break-glass`, is exempt from the lock and key protections above. The code never creates it, so nobody can use it by default. To use it, an admin of the account creates a role with that exact name (for example with a trust to a named person, an MFA condition and a short session), does the one thing needed (for example `s3:PutObjectRetention` on an object, or `kms:ScheduleKeyDeletion` to remove the demo), then deletes the role. Do this on the side that needs it (commercial for the source key, ESC for the backup bucket and keys). The policies match the role only by its ARN, so it works even though it does not exist while idle. Every use shows in CloudTrail. Normal changes to the keys go through the deploy, because the CloudFormation execution role is exempt too.
+One IAM role is exempt from the lock, bucket policy and key protections above: `esc-backup-break-glass`, under the path `/break-glass/` (ARN `arn:<partition>:iam::<account>:role/break-glass/esc-backup-break-glass`), and it must carry the tag `BreakGlass=esc-s3-backup`. A role with the same name at the root, or without the tag, is denied like everyone else. The path also keeps the role out of the `esc-backup-*` names that the deploy may touch. The code never creates the role, so nobody can use it by default. To use it, an admin of the account creates it (a trust to a named person, an MFA condition and a short session), does the one thing needed (for example `s3:PutObjectRetention` on an object, `s3:DeleteBucketPolicy`, or `kms:ScheduleKeyDeletion` to remove the demo), then deletes the role. Do this on the side that needs it (commercial for the source key, ESC for the backup bucket and keys). The policies match the role by ARN and tag, so it works although it does not exist while idle. Every use shows in CloudTrail. Normal changes go through the deploy, because the CloudFormation execution role is exempt too.
+
+### What an account admin can still do
+
+The protections are in the account, so an admin of that account is not stopped, only slowed down and recorded.
+
+- An admin who can create roles and tags can build the break-glass role (path and tag are in this README) and then change the bucket policy, bypass governance retention, or schedule a key for deletion. The path and tag stop a user with only `iam:CreateRole`, not an admin.
+- The account root user can always delete a bucket policy, even one that denies everyone.
+- An admin can edit or delete the deploy roles, the exec policies and the boundary, or remove the CloudFormation stack's protections by deploying other code.
+- Governance mode can be bypassed by any principal that has `s3:BypassGovernanceRetention`, if the bucket policy does not deny it. That is why the bucket policy exists.
+- Compliance mode is the strict option: nobody, root included, can shorten the retention or delete a locked version before it ends. Use it for a real backup (change `governance` to `compliance` in `infra/lib/dest-stack.ts`). It makes a demo bucket impossible to clean up for 30 days, and a mistake in the retention period cannot be undone.
+- To block an admin of the account, use a service control policy from outside the account (Organizations), for example one that denies `iam:CreateRole` for the break-glass path and the bucket policy actions to all but one named role.
 
 ## Deploy it yourself
 
@@ -124,6 +136,8 @@ This builds its own empty source bucket and its own backup bucket. It does not t
    ```
 
    Optionally set `OWNER=<you>` when you deploy (the `Owner` tag only, default `Worxfr`).
+
+   GitHub turns Actions off on a new fork. Enable it before you go on: open the Actions tab of your fork and choose "I understand my workflows, go ahead and enable them" (or Settings, Actions, General, Allow all actions). Without this, no workflow runs, the deploy in step 6 never starts, and nothing says why.
 
 2. Turn on outbound identity federation in the ESC account and read its issuer host:
 
@@ -175,7 +189,7 @@ aws --profile my-commercial-admin --region eu-central-1 s3api put-object \
   --body ./test.txt --content-type text/plain --metadata owner=me
 ```
 
-Wait 2 to 3 minutes: the dispatcher runs every minute, then a Batch job starts (about 1 minute). Then look in the ESC bucket `esc-backup-dst-<ESC account id>-eusc-de-east-1-v2`. The `-v2` is a historic name, kept so the locked bucket is not replaced.
+Wait about 1 to 3 minutes: the dispatcher runs every minute, then a Batch job starts (about 1 minute). Then look in the ESC bucket `esc-backup-dst-<ESC account id>-eusc-de-east-1-v2`. The `-v2` is a historic name, kept so the locked bucket is not replaced.
 
 ```bash
 aws --profile my-esc-admin --region eusc-de-east-1 s3api head-object \
@@ -202,13 +216,13 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    ```
 
 2. What stays after that (all `RETAIN`): the source bucket and its access-log bucket, the backup bucket and its log bucket, and the KMS keys (source, backup, log).
-3. The backup bucket cannot be emptied for 30 days. Object Lock (governance) blocks deletes, and the bucket policy denies the bypass to everyone except the break-glass role. Wait for the retention to end, or use the break-glass role (see Break-glass). Then empty the bucket (all versions) and delete it.
+3. The backup bucket cannot be emptied for 30 days. Object Lock (governance) blocks deletes, and the bucket policy denies the bypass to everyone except the break-glass role (with its path and tag). Wait for the retention to end, or use the break-glass role (see Break-glass). Then empty the bucket (all versions) and delete it.
 4. KMS keys: the key policies block a deletion except for the CloudFormation execution role and the break-glass role. With the break-glass role run `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. A key costs about EUR 1 a month until it is gone.
 5. Leftovers of `setup-oidc.sh`, on each side: the role `esc-s3-backup-<side>-github-deploy`, the policies `esc-s3-backup-<side>-cfn-exec*` and `esc-s3-backup-<side>-boundary`, and the `CDKToolkit-escbkp` stack with its ECR repository `cdk-escbkp-container-assets-<account>-<region>` (holds the job image) and asset bucket (empty them first). On the commercial side also the GitHub OIDC provider, if nothing else uses it. In GitHub: the secrets, the variables and the `production` environment.
 
 ## Cost
 
-About EUR 2.27 a month with an empty bucket (two KMS keys, the one-minute dispatcher Lambda). About EUR 9 a month for 100 new files a day, EUR 50 for 1,000 and EUR 147 for 10,000 (Fargate time, data transfer out, storage). Estimate only, not a quote.
+About EUR 3.28 a month with an empty bucket (three KMS keys, the one-minute dispatcher Lambda, VPC flow logs). About EUR 10 a month for 100 new files a day, EUR 51 for 1,000 and EUR 148 for 10,000 (Fargate time, data transfer out, storage). Estimate only, not a quote.
 
 Method, prices, scenarios and storage-class options: [`docs/cost.md`](docs/cost.md).
 

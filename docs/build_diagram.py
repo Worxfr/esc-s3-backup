@@ -90,7 +90,7 @@ node("sts", *STSC, ["STS (commercial)", "AssumeRoleWithWebIdentity"])
 node("role", *ROLE, ["IAM role", "esc-backup-reader"])
 node("iam", 230, 650, ["IAM OIDC provider", "ESC issuer"])
 text(230, 770, ["Source bucket: versioning,", "private, TLS only"], size=12, fill="#545b64")
-text(440, 770, ["Reader role: read-only,", "trust = 2 ESC roles (sub) +", "audience + source region"], size=12, fill="#545b64")
+text(440, 770, ["Reader role: read-only,", "trust = the ESC job role (sub) +", "audience + source region"], size=12, fill="#545b64")
 arrow([(S3S[0], S3S[1] - 28), (SQS[0], SQS[1] + 58)])           # 1
 badge(S3S[0] + 22, 390, 1)
 text(S3S[0] - 14, 385, ["ObjectCreated", "event"], size=11, anchor="end", fill="#545b64")
@@ -112,7 +112,7 @@ node("batch", *BAT, ["AWS Batch job queue", "esc-backup-queue"])
 node("fargate", *JOB, ["Fargate job (ARM64)", "esc-backup-copy-job"], size=56)
 node("role", *JROLE, ["Job role", "esc-backup-copy-job"])
 node("sts", *STSE, ["STS (ESC)", "GetWebIdentityToken"])
-node("cloudwatch", *JLOG, ["CloudWatch Logs", "job log group"])
+node("cloudwatch", *JLOG, ["CloudWatch Logs", "job + flow logs"])
 node("s3", *S3B, ["S3 backup bucket", "esc-backup-dst-*", "versioning, private"])
 node("kms", 1750, 380, ["KMS key", "bucket encryption"])
 node("objectlock", 1610, 380, ["Object Lock", "governance, 30 d"])
@@ -131,14 +131,14 @@ arrow([(BAT[0], BAT[1] + 70), (JOB[0], JOB[1] - 32)])                 # 4 runs
 badge(1475, 475, 4)
 arrow([(JOB[0] + 32, JOB[1] - 8), (S3B[0] - 30, JOB[1] - 8)])         # 9 put
 badge(1560, JOB[1] - 8, 9)
-text(1560, JOB[1] - 44, ["multipart PutObject", "(KMS, Object Lock)"], size=11)
+text(1620, JOB[1] + 24, ["multipart PutObject", "(KMS, Object Lock)"], size=11)
 arrow([(S3B[0], S3B[1] - 28), (S3B[0], 380 + 58)], dashed=True)
 arrow([(S3B[0], S3B[1] + 88), (S3B[0], 670 - 28)], dashed=True)
 arrow([(1640, 380 + 70), (S3B[0] - 40, S3B[1] - 30)], dashed=True)
 arrow([(JOB[0] + 24, JOB[1] + 72), (JROLE[0] - 20, JROLE[1] - 28)], dashed=True)
 text(1560, 625, ["runs as"], size=11, anchor="start", fill="#545b64")
 arrow([(JOB[0] - 10, JOB[1] + 72), (JLOG[0], JLOG[1] - 28)], dashed=True)
-text(JOB[0] - 22, 648, ["logs"], size=11, anchor="end", fill="#545b64")
+text(JOB[0] - 50, 655, ["job logs +", "VPC flow logs"], size=11, anchor="end", fill="#545b64")
 arrow([(JOB[0] - 40, JOB[1] + 72), (STSE[0] + 24, STSE[1] - 28)])     # 5 token
 badge(1345, 630, 5)
 arrow([(1150 + 28, 765), (1450 - 28, 765)], marker="e", color="#d13212")
@@ -162,6 +162,13 @@ cross(10, 960, JOB[1] - 24, (SQS[0] + 28, SQS[1] + 16))                # DeleteM
 cross(8, 920, JOB[1] - 12, (S3S[0] + 28, S3S[1]))                      # GetObject (ranged)
 cross(6, 880, JOB[1], (STSC[0] + 28, STSC[1] - 8))                     # AssumeRoleWithWebIdentity
 cross(7, 840, JOB[1] + 12, (STSC[0] + 28, STSC[1] + 8), dashed=True, rev=True)  # temporary credentials
+
+# ---- VPC of the Batch job: plain shapes (there is no icon for them in the package we use) -------------
+VX, VY, VW, VH = 1380, 490, 175, 148
+out.append(f'<rect x="{VX}" y="{VY}" width="{VW}" height="{VH}" fill="none" stroke="#8c4fff" stroke-width="1.5"/>')
+text(JOB[0] + 8, VY + 13, ["VPC 10.77.0.0/24"], size=10, anchor="start", fill="#8c4fff")
+out.append(f'<rect x="1490" y="{JOB[1] - 22}" width="58" height="30" fill="#fff" stroke="#8c4fff" stroke-width="1.5"/>')
+text(1519, JOB[1] - 9, ["S3 gateway", "endpoint"], size=9, fill="#16191f")
 
 # ---- deploy strip -----------------------------------------------------
 group(20, 920, 1860, 290, GREY, "Deploy path: GitHub Actions with OIDC, no stored keys", dash="8 5")

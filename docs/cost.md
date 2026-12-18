@@ -25,11 +25,12 @@ Prices read on 2026-12-17. Estimate only, not a quote. Taxes are not included. F
 | Fargate memory (ARM64, Linux) | ESC | GB-seconds x price | EUR 0.00000112 per GB-second (EUR 0.004032 per GB-hour) | same |
 | Public IPv4 address of a running job | ESC | hours x price | EUR 0.004934 per hour | [ESC VPC pricing](https://www.aws.eu/vpc/pricing/) |
 | AWS Batch, VPC without NAT gateway, ECR image (a few MB) | ESC | none | no charge for Batch itself. No NAT gateway, no idle address. Image storage is not priced here | |
-| KMS keys (one per side) | both | keys x price | USD 1.00 (EUR 0.93) commercial. EUR 1.00 ESC per month | [KMS pricing](https://aws.amazon.com/kms/pricing/), [ESC KMS pricing](https://www.aws.eu/kms/pricing/) |
+| KMS keys (3: source key on the commercial side, backup key and log key in the ESC) | both | keys x price | USD 1.00 (EUR 0.93) commercial. EUR 1.00 per key in the ESC (2 keys) per month | [KMS pricing](https://aws.amazon.com/kms/pricing/), [ESC KMS pricing](https://www.aws.eu/kms/pricing/) |
 | KMS requests | both | requests x price | USD 0.03 per 10,000 commercial. EUR 0.03 per 10,000 ESC | same |
 | SQS requests (queue and DLQ, standard): 1 send, 1 receive, 1 delete per message, one empty receive per job, and a queue-depth read every minute | commercial | requests x price | USD 0.40 per million (first tier) | [SQS pricing](https://aws.amazon.com/sqs/pricing/) |
 | CloudWatch Logs ingestion | ESC | GB x price | EUR 0.6217 per GB | [ESC CloudWatch pricing](https://www.aws.eu/cloudwatch/pricing/) |
 | CloudWatch Logs storage (retention 1 year) | ESC | GB-month x price | EUR 0.0320 per GB-month | same |
+| VPC flow logs (all traffic of the job VPC, KMS-encrypted log group, 30 d) | ESC | GB x CloudWatch Logs ingestion price | EUR 0.6217 per GB ingested, storage EUR 0.0320 per GB-month. About 4 KB of flow records per job, so a few MB a month | same as CloudWatch Logs |
 | CloudWatch alarm (1 standard alarm) | ESC | EUR per alarm-month | EUR 0.0987 | same |
 | SNS email notifications | ESC | emails x price | EUR 19.74 per million. The alarm sends none in a normal month | [ESC SNS pricing](https://www.aws.eu/sns/pricing/) |
 | EventBridge scheduled rules (2 rules) and the failed-job rule | ESC | invocations x price | EUR 0 | [ESC EventBridge pricing](https://www.aws.eu/eventbridge/pricing/) |
@@ -46,11 +47,12 @@ The EventBridge rule starts the dispatcher Lambda every minute: 60 x 24 x 30 = 4
 | Dispatcher Lambda duration | 43,200 x 1 s x 0.25 GB = 10,800 GB-s x 0.0000131582 | 0.14 |
 | Dispatcher Lambda requests | 43,200 x 0.1974 per million | 0.01 |
 | Daily full job (empty bucket) | 30 x 120 s x EUR 0.0000138206 per job-second (1 vCPU + 2 GB + 1 IPv4) | 0.05 |
-| KMS keys | 0.93 + 1.00 | 1.93 |
+| KMS keys (source, backup, log) | 0.93 + 1.00 + 1.00 | 2.93 |
 | SQS | 43,200 queue-depth requests x USD 0.40 per million | 0.02 |
 | CloudWatch | 1 alarm + about 0.04 GB of logs | 0.12 |
-| Storage, transfer, SNS, EventBridge, VPC, Batch | empty bucket, no alarm | 0.00 |
-| **Floor** | | **about 2.27** |
+| VPC flow logs | only the daily full job runs in the VPC: 30 x 4 KB, under 1 MB | 0.01 |
+| Storage, transfer, SNS, EventBridge, Batch | empty bucket, no alarm | 0.00 |
+| **Floor** | | **about 3.28** |
 
 The job second price is EUR 0.00001021 (vCPU) + 2 x 0.00000112 (GB) + 0.004934 / 3600 (public IPv4) = EUR 0.0000138206, so EUR 0.0497 per job-hour. Fargate bills per second, with a minimum of one minute: one job costs at least EUR 0.00083.
 
@@ -64,7 +66,7 @@ Assumptions:
 - The initial copy is done. The ESC bucket has no expiry rule in this code, so every version stays. The Object Lock 30 d only blocks deletes. The "ESC storage" line is for month 1. It grows by the changed data each month.
 - A queue job runs 120 s (image pull, start, chain, the last empty poll of 10 s) plus 1 s per copied object. We assume that no two files arrive close together, so each file starts its own job: job-seconds a day = new objects a day x 121. A job cannot run more than 86,400 s a day (one queue job at a time), so that is the cap. Measured once on 2026-12-17 in the ESC: a queue job for one empty file took 64 s from submit to end (34 s running), and a full job on a 3-object bucket took 61 s. So 120 s is a cautious assumption. Check it on your account.
 - The daily full job sends one HEAD to the ESC per object, 15 ms each, plus 120 s. It has no object limit of its own: the 12 hour job timeout allows about 2.8 million objects at that speed.
-- KMS: 1 request per object read and 1 per object written (no Bucket Key saving assumed). SQS: 1 send, 1 receive and 1 delete per message, one empty receive per message as an upper bound, and 43,200 queue-depth reads. Logs: 1 KB per invocation. Access logs: 0.4 KB per request, 12 months kept.
+- KMS: 1 request per object read and 1 per object written (no Bucket Key saving assumed). SQS: 1 send, 1 receive and 1 delete per message, one empty receive per message as an upper bound, and 43,200 queue-depth reads. Logs: 1 KB per invocation. VPC flow logs: about 4 KB of records per Batch job (10 minute aggregation, a few ENI and S3 endpoint lines), a rough figure that was not measured. Access logs: 0.4 KB per request, 12 months kept.
 
 | | 10 GB, 100 new/day | 100 GB, 1,000 new/day | 1 TB, 10,000 new/day |
 |---|---|---|---|
@@ -76,17 +78,18 @@ Assumptions:
 | Dispatcher Lambda (floor part: €0.15) | €0.15 | €0.15 | €0.15 |
 | Queue jobs on Fargate (job-seconds a day: 12,100 / 86,400 / 86,400) | €5.02 | €35.82 | €35.82 |
 | Daily full job (10,000 / 100,000 / 1,000,000 objects) | €0.11 | €0.67 | €6.27 |
-| KMS (floor part: €1.93) | €1.96 | €2.17 | €4.28 |
+| KMS (floor part: €2.93) | €2.96 | €3.17 | €5.28 |
+| VPC flow logs (4 KB a job, jobs a day: 100 / 714 / 714) | €0.01 | €0.05 | €0.05 |
 | SQS | €0.02 | €0.06 | €0.46 |
 | CloudWatch | €0.14 | €0.14 | €0.14 |
 | SNS | €0.00 | €0.00 | €0.00 |
 | Access-log buckets | €0.05 | €0.20 | €0.35 |
-| **Total per month** | **€8.60** | **€49.68** | **€147.39** |
-| Same total at month 12 (ESC storage grows) | €9.65 | €60.13 | €252.54 |
+| **Total per month** | **€9.61** | **€50.73** | **€148.44** |
+| Same total at month 12 (ESC storage grows) | €10.66 | €61.18 | €253.59 |
 | One-off initial copy (transfer + requests + 1 s of Fargate per object) | €1.07 | €10.65 | €108.70 |
 
 Reading the table:
-- At 100 new files a day the jobs are the largest item (about 58 %). The fixed floor is about EUR 2.27.
+- At 100 new files a day the jobs are the largest item (about 52 %). The fixed floor is about EUR 3.28 (3 KMS keys: EUR 2.93).
 - From about 700 new files a day, a queue job is running all day. Then the Fargate line stays at EUR 35.82 a month (1 vCPU, 2 GB, one public IPv4 address, 30 days). Fewer, larger copies cost less per object.
 - At 1 TB the data transfer out, the storage on both sides and the daily scan matter most.
 - The 100 GB of free transfer a month is not applied. With it, the 100 GB and 1 TB cases are cheaper by up to EUR 8.40.

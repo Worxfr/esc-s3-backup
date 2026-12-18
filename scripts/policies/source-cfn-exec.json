@@ -24,7 +24,6 @@
     "kms:GetKeyRotationStatus",
     "kms:GetKeyPolicy",
     "kms:PutKeyPolicy",
-    "kms:ScheduleKeyDeletion",
     "kms:CancelKeyDeletion",
     "kms:TagResource",
     "kms:UntagResource",
