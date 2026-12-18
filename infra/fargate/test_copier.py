@@ -42,8 +42,11 @@ class FakeDst:
 
 
 class FakeS3:
-    def __init__(self, data=b"", fail_on=None):
-        self.data, self.ranges, self.fail_on = data, [], fail_on
+    def __init__(self, data=b"", fail_on=None, head=None):
+        self.data, self.ranges, self.fail_on, self.head = data, [], fail_on, head or {}
+
+    def head_object(self, Bucket, Key):
+        return {"ContentLength": len(self.data), **self.head}
 
     def get_object(self, Bucket, Key, Range, IfMatch):
         self.ranges.append((Range, IfMatch))
@@ -79,6 +82,26 @@ class Copy(unittest.TestCase):
         put = dst.puts[0]
         self.assertEqual((put["Body"], put["ServerSideEncryption"], put["ChecksumAlgorithm"]), (b"abc", "aws:kms", "SHA256"))
         self.assertEqual(put["Metadata"], {"src-etag": "e1"})
+
+    def test_content_type_and_user_metadata_are_kept(self):
+        head = {"ContentType": "image/png", "Metadata": {"owner": "me", "src-etag": "spoof"}}
+        dst = FakeDst()
+        copier.copy_one(FakeSource(FakeS3(b"abc", head=head)), dst, "k", "e1", 3)
+        self.assertEqual(dst.puts[0]["ContentType"], "image/png")
+        self.assertEqual(dst.puts[0]["Metadata"], {"owner": "me", "src-etag": "e1"})
+
+    def test_content_type_and_metadata_are_kept_in_multipart(self):
+        head = {"ContentType": "text/csv", "Metadata": {"a": "b"}}
+        dst = FakeDst()
+        copier.copy_one(FakeSource(FakeS3(b"0123456789", head=head)), dst, "k", "e", 10)
+        self.assertEqual((dst.created["ContentType"], dst.created["Metadata"]), ("text/csv", {"a": "b", "src-etag": "e"}))
+
+    def test_object_deleted_at_the_source_is_not_copied(self):
+        s3 = FakeS3(b"abc")
+        s3.head_object = mock.Mock(side_effect=err("404"))
+        dst = FakeDst()
+        self.assertIsNone(copier.copy_one(FakeSource(s3), dst, "k", "e1", 3))
+        self.assertEqual(dst.puts, [])
 
     def test_zero_byte_object(self):
         dst = FakeDst()

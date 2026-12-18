@@ -33,5 +33,5 @@ new DestStack(app, 'EscBackupDest', {
 });
 
 cdk.Tags.of(app).add('Project', NAMES.project);
-cdk.Tags.of(app).add('Owner', 'Worxfr');
+cdk.Tags.of(app).add('Owner', process.env.OWNER ?? 'Worxfr'); // a tag only: set OWNER when you fork
 cdk.Tags.of(app).add('ManagedBy', 'cdk');
