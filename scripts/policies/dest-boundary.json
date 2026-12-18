@@ -28,7 +28,7 @@
    ]
   },
   {
-   "Sid": "SecurityGroupRulesInThisRegion",
+   "Sid": "SecurityGroupRulesInTheProjectVpc",
    "Effect": "Allow",
    "Action": [
     "ec2:RevokeSecurityGroupIngress",
@@ -36,7 +36,12 @@
     "ec2:AuthorizeSecurityGroupIngress",
     "ec2:AuthorizeSecurityGroupEgress"
    ],
-   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:security-group/*"
+   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:security-group/*",
+   "Condition": {
+    "ArnLike": {
+     "ec2:Vpc": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:vpc/${VPC_ID}"
+    }
+   }
   },
   {
    "Sid": "S3ProjectBuckets",

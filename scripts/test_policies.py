@@ -82,6 +82,11 @@ class NarrowedRights(unittest.TestCase):
                 if s["Effect"] == "Allow" and s["Resource"] == "*":
                     self.assertLessEqual(acts(s), no_resource, (side, s["Sid"]))
 
+    def test_dest_boundary_security_group_rules_are_limited_to_a_vpc(self):
+        sg = [s for s in load("dest-boundary.json") if s["Effect"] == "Allow" and any(a.startswith("ec2:Authorize") for a in acts(s))]
+        self.assertEqual(len(sg), 1)
+        self.assertIn("ec2:Vpc", sg[0]["Condition"]["ArnLike"])
+
 
 class SynthesizedTemplates(unittest.TestCase):
     def test_every_role_has_the_boundary(self):
@@ -164,6 +169,16 @@ class SynthesizedLocks(unittest.TestCase):
         for sid, wanted in (("OnlyBreakGlassTouchesTheLock", lock), ("OnlyBreakGlassTouchesThePolicy", policy)):
             for name in (sid, sid + "BreakGlassTag"):  # the plain deny and the tag check on the break-glass role
                 self.assertTrue(any(d.get(name) == wanted for d in denies), name)
+
+    def test_backup_bucket_policy_is_retained_on_stack_delete(self):
+        res = synth("EscBackupDest")
+        for r in res.values():
+            if r["Type"] == "AWS::S3::BucketPolicy" and any(
+                s.get("Sid") == "OnlyBreakGlassTouchesThePolicy" for s in r["Properties"]["PolicyDocument"]["Statement"]
+            ):
+                self.assertEqual(r.get("DeletionPolicy"), "Retain")
+                return
+        self.fail("backup bucket policy not found")
 
     def test_every_key_policy_denies_deletion_disable_and_policy_change(self):
         wanted = {"kms:ScheduleKeyDeletion", "kms:PutKeyPolicy", "kms:DisableKey"}
