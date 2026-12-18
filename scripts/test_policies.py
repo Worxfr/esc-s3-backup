@@ -120,5 +120,21 @@ class ExecPolicyCoversTemplates(unittest.TestCase):
             self.skipTest("run `npx cdk synth` in infra/ first")
 
 
+class LogGroupKeys(unittest.TestCase):
+    def test_a_key_used_by_a_log_group_lets_cloudwatch_logs_use_it(self):
+        files = glob.glob(os.path.join(ROOT, "infra", "cdk.out", "*.template.json"))
+        if not files:
+            self.skipTest("run `npx cdk synth` in infra/ first")
+        for f in files:
+            with open(f) as fh:
+                resources = json.load(fh)["Resources"]
+            for name, r in resources.items():
+                key = r["Properties"].get("KmsKeyId") if r["Type"] == "AWS::Logs::LogGroup" else None
+                if not key:
+                    continue
+                policy = json.dumps(resources[key["Fn::GetAtt"][0]]["Properties"]["KeyPolicy"])
+                self.assertIn('"Service": "logs.', policy, f"{os.path.basename(f)}: {name}")
+
+
 if __name__ == "__main__":
     unittest.main()
