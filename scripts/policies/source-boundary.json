@@ -2,23 +2,45 @@
  "Version": "2012-10-17",
  "Statement": [
   {
-   "Sid": "AllowedForProjectRoles",
+   "Sid": "S3ProjectBucket",
    "Effect": "Allow",
    "Action": [
     "s3:GetObject*",
     "s3:GetBucket*",
-    "s3:List*",
+    "s3:List*"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:s3:::esc-backup-src-*",
+    "arn:${PARTITION}:s3:::esc-backup-src-*/*"
+   ]
+  },
+  {
+   "Sid": "KmsProjectKeys",
+   "Effect": "Allow",
+   "Action": [
     "kms:Decrypt",
     "kms:DescribeKey",
     "kms:Encrypt",
     "kms:GenerateDataKey*",
-    "kms:ReEncrypt*",
+    "kms:ReEncrypt*"
+   ],
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
+  },
+  {
+   "Sid": "SqsProjectQueues",
+   "Effect": "Allow",
+   "Action": [
     "sqs:ReceiveMessage",
     "sqs:DeleteMessage",
     "sqs:ChangeMessageVisibility",
     "sqs:GetQueueAttributes"
    ],
-   "Resource": "*"
+   "Resource": "arn:${PARTITION}:sqs:${REGION}:${ACCOUNT}:esc-backup-events*"
   },
   {
    "Sid": "NeverIam",

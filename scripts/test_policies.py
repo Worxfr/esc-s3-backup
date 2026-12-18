@@ -70,16 +70,17 @@ class NarrowedRights(unittest.TestCase):
         for side in ("source", "dest"):
             allowed = {x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)}
             self.assertNotIn("kms:ScheduleKeyDeletion", allowed, side)  # every key is RETAIN: only the break-glass role deletes
-        allowed = {x for s in exec_statements("dest") if s["Effect"] == "Allow" for x in acts(s)}
-        self.assertNotIn("iam:UpdateAssumeRolePolicy", allowed)  # the dest roles have fixed service trusts
+        for side in ("source", "dest"):  # the roles have fixed trusts: a deploy must not be able to retarget one
+            allowed = {x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)}
+            self.assertNotIn("iam:UpdateAssumeRolePolicy", allowed, side)
 
-    def test_dest_boundary_has_no_wildcard_s3_or_kms(self):
-        for s in load("dest-boundary.json"):
-            if s["Effect"] != "Allow":
-                continue
-            a = acts(s)
-            if any(x.startswith(("s3:", "kms:")) for x in a):
-                self.assertNotEqual(s["Resource"], "*", s["Sid"])
+    def test_boundaries_scope_every_action_that_supports_it(self):
+        # Resource "*" is allowed only for these list/describe/token calls, which take no resource.
+        no_resource = {"batch:ListJobs", "logs:DescribeLogGroups", "ecr:GetAuthorizationToken", "ec2:DescribeSecurityGroups", "sts:GetWebIdentityToken"}
+        for side in ("source", "dest"):
+            for s in load(f"{side}-boundary.json"):
+                if s["Effect"] == "Allow" and s["Resource"] == "*":
+                    self.assertLessEqual(acts(s), no_resource, (side, s["Sid"]))
 
 
 class SynthesizedTemplates(unittest.TestCase):
@@ -125,8 +126,8 @@ class ExecPolicyCoversTemplates(unittest.TestCase):
                 continue
             found = True
             allowed = [x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)]
-            if side == "dest":  # its roles have fixed service trusts, so the trust update right is withheld on purpose
-                allowed.append("iam:UpdateAssumeRolePolicy")
+            # the roles have fixed trusts, so the trust update right is withheld on purpose (test above)
+            allowed.append("iam:UpdateAssumeRolePolicy")
             with open(f) as fh:
                 resources = json.load(fh)["Resources"]
             for name, r in resources.items():
@@ -137,6 +138,42 @@ class ExecPolicyCoversTemplates(unittest.TestCase):
                         )
         if not found:
             self.skipTest("run `npx cdk synth` in infra/ first")
+
+
+def synth(stack):
+    f = os.path.join(ROOT, "infra", "cdk.out", f"{stack}.template.json")
+    if not os.path.exists(f):
+        raise unittest.SkipTest("run `npx cdk synth` in infra/ first")
+    with open(f) as fh:
+        return json.load(fh)["Resources"]
+
+
+def deny_actions(statements):
+    return {s["Sid"]: acts(s) for s in statements if s["Effect"] == "Deny" and s.get("Sid")}
+
+
+class SynthesizedLocks(unittest.TestCase):
+    """The deny statements that protect the backup must stay in the templates."""
+
+    def test_backup_bucket_policy_denies_lock_and_policy_changes(self):
+        res = synth("EscBackupDest")
+        docs = [r["Properties"]["PolicyDocument"]["Statement"] for r in res.values() if r["Type"] == "AWS::S3::BucketPolicy"]
+        denies = [deny_actions(d) for d in docs]
+        lock = {"s3:BypassGovernanceRetention", "s3:PutObjectRetention", "s3:PutObjectLegalHold"}
+        policy = {"s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketObjectLockConfiguration"}
+        for sid, wanted in (("OnlyBreakGlassTouchesTheLock", lock), ("OnlyBreakGlassTouchesThePolicy", policy)):
+            for name in (sid, sid + "BreakGlassTag"):  # the plain deny and the tag check on the break-glass role
+                self.assertTrue(any(d.get(name) == wanted for d in denies), name)
+
+    def test_every_key_policy_denies_deletion_disable_and_policy_change(self):
+        wanted = {"kms:ScheduleKeyDeletion", "kms:PutKeyPolicy", "kms:DisableKey"}
+        for stack in ("EscBackupSource", "EscBackupDest"):
+            keys = [r for r in synth(stack).values() if r["Type"] == "AWS::KMS::Key"]
+            self.assertTrue(keys, stack)
+            for k in keys:
+                d = deny_actions(k["Properties"]["KeyPolicy"]["Statement"])
+                self.assertEqual(d.get("ProtectKey"), wanted, stack)
+                self.assertEqual(d.get("ProtectKeyBreakGlassTag"), wanted, stack)
 
 
 class LogGroupKeys(unittest.TestCase):

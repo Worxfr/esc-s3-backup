@@ -2,22 +2,41 @@
  "Version": "2012-10-17",
  "Statement": [
   {
-   "Sid": "AllowedForProjectRoles",
+   "Sid": "ReadOnlyLists",
    "Effect": "Allow",
    "Action": [
     "batch:ListJobs",
-    "logs:CreateLogStream",
-    "logs:PutLogEvents",
-    "logs:DescribeLogStreams",
     "logs:DescribeLogGroups",
     "ecr:GetAuthorizationToken",
-    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSecurityGroups"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "ProjectLogGroups",
+   "Effect": "Allow",
+   "Action": [
+    "logs:CreateLogStream",
+    "logs:PutLogEvents",
+    "logs:DescribeLogStreams"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:EscBackupDest-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/esc-backup-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/vpc/esc-backup-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/EscBackupDest-*"
+   ]
+  },
+  {
+   "Sid": "SecurityGroupRulesInThisRegion",
+   "Effect": "Allow",
+   "Action": [
     "ec2:RevokeSecurityGroupIngress",
     "ec2:RevokeSecurityGroupEgress",
     "ec2:AuthorizeSecurityGroupIngress",
     "ec2:AuthorizeSecurityGroupEgress"
    ],
-   "Resource": "*"
+   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:security-group/*"
   },
   {
    "Sid": "S3ProjectBuckets",

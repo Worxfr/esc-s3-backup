@@ -109,7 +109,6 @@
     "iam:DeleteRole",
     "iam:GetRole",
     "iam:UpdateRole",
-    "iam:UpdateAssumeRolePolicy",
     "iam:DeleteRolePolicy",
     "iam:GetRolePolicy",
     "iam:TagRole",

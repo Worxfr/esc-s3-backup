@@ -208,14 +208,16 @@ The code only knows the bucket it makes. To back up a bucket you already have, c
 
 The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deleting the stacks does not remove everything.
 
-1. Delete the stacks, the ESC one first. In the CloudFormation console, or:
+1. Delete the stacks, the ESC one first. They are in two partitions, so run one `cdk destroy` per side, each with its own profile and region (the CloudFormation console works too):
 
    ```bash
    cd infra   # with the env vars of .github/workflows/deploy.yml set
-   npx cdk destroy EscBackupDest EscBackupSource
+   AWS_PROFILE=<ESC admin profile> AWS_REGION=<ESC region> npx cdk destroy EscBackupDest
+   AWS_PROFILE=<commercial admin profile> AWS_REGION=<commercial region> npx cdk destroy EscBackupSource
    ```
 
 2. What stays after that (all `RETAIN`): the source bucket and its access-log bucket, the backup bucket and its log bucket, and the KMS keys (source, backup, log).
+   An early test deploy also left one access-logs bucket in the ESC account that no stack owns (`escbackupdest-accesslogs8b620eca-ovzg2rf23eso`, it holds old access logs and has no Object Lock). If you find a bucket like it that is not in `aws cloudformation describe-stack-resources --stack-name EscBackupDest`, remove it with `aws s3 rb s3://<bucket> --force` (ESC profile and region).
 3. The backup bucket cannot be emptied for 30 days. Object Lock (governance) blocks deletes, and the bucket policy denies the bypass to everyone except the break-glass role (with its path and tag). Wait for the retention to end, or use the break-glass role (see Break-glass). Then empty the bucket (all versions) and delete it.
 4. KMS keys: the key policies block a deletion except for the CloudFormation execution role and the break-glass role. With the break-glass role run `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. A key costs about EUR 1 a month until it is gone.
 5. Leftovers of `setup-oidc.sh`, on each side: the role `esc-s3-backup-<side>-github-deploy`, the policies `esc-s3-backup-<side>-cfn-exec*` and `esc-s3-backup-<side>-boundary`, and the `CDKToolkit-escbkp` stack with its ECR repository `cdk-escbkp-container-assets-<account>-<region>` (holds the job image) and asset bucket (empty them first). On the commercial side also the GitHub OIDC provider, if nothing else uses it. In GitHub: the secrets, the variables and the `production` environment.
