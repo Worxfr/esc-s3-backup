@@ -1,5 +1,6 @@
 """Guards for the IAM hardening. Run from the repo root: python3 -m unittest scripts/test_policies.py
 After `cdk synth`, it also checks that every synthesized role carries the permissions boundary."""
+import fnmatch
 import glob
 import json
 import os
@@ -75,6 +76,48 @@ class SynthesizedTemplates(unittest.TestCase):
             for name, r in resources.items():
                 if r["Type"] == "AWS::IAM::Role":
                     self.assertIn("PermissionsBoundary", r["Properties"], f"{os.path.basename(f)}: {name}")
+
+
+# CloudFormation property -> IAM action it needs on update. Add a line when a new property shows up in a template.
+NEEDS = {
+    "AWS::IAM::Role": {
+        "Description": "iam:UpdateRoleDescription",
+        "MaxSessionDuration": "iam:UpdateRole",
+        "AssumeRolePolicyDocument": "iam:UpdateAssumeRolePolicy",
+        "Policies": "iam:PutRolePolicy",
+        "ManagedPolicyArns": "iam:AttachRolePolicy",
+        "PermissionsBoundary": "iam:PutRolePermissionsBoundary",
+        "Tags": "iam:TagRole",
+    },
+    "AWS::KMS::Key": {
+        "Description": "kms:UpdateKeyDescription",
+        "EnableKeyRotation": "kms:EnableKeyRotation",
+        "KeyPolicy": "kms:PutKeyPolicy",
+        "Tags": "kms:TagResource",
+    },
+}
+
+
+class ExecPolicyCoversTemplates(unittest.TestCase):
+    def test_every_property_has_its_action(self):
+        names = {"EscBackupSource": "source", "EscBackupDest": "dest"}
+        found = False
+        for stack, side in names.items():
+            f = os.path.join(ROOT, "infra", "cdk.out", f"{stack}.template.json")
+            if not os.path.exists(f):
+                continue
+            found = True
+            allowed = [x for s in exec_statements(side) if s["Effect"] == "Allow" for x in acts(s)]
+            with open(f) as fh:
+                resources = json.load(fh)["Resources"]
+            for name, r in resources.items():
+                for prop, action in NEEDS.get(r["Type"], {}).items():
+                    if prop in r.get("Properties", {}):
+                        self.assertTrue(
+                            any(fnmatch.fnmatch(action, a) for a in allowed), f"{stack}/{name}: {prop} needs {action}"
+                        )
+        if not found:
+            self.skipTest("run `npx cdk synth` in infra/ first")
 
 
 if __name__ == "__main__":
