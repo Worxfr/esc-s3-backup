@@ -4,7 +4,7 @@ import * as kms from 'aws-cdk-lib/aws-kms';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
-import { NAMES } from './names';
+import { NAMES, protectKey } from './names';
 
 export interface SourceProps extends cdk.StackProps {
   dstAccount: string;
@@ -24,6 +24,13 @@ export class SourceStack extends cdk.Stack {
       description: 'Encrypts the source bucket of the ESC backup',
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
+
+    // The key cannot be scheduled for deletion, disabled or re-policied, except by the CloudFormation execution role
+    // (it needs this to deploy) and the break-glass role. See "Break-glass" in the README.
+    key.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    iam.PermissionsBoundary.of(this).apply(
+      iam.ManagedPolicy.fromManagedPolicyName(this, 'Boundary', NAMES.boundary('source')),
+    );
 
     const logs = new s3.Bucket(this, 'AccessLogs', {
       encryption: s3.BucketEncryption.S3_MANAGED, // server access logging cannot write to a KMS bucket
@@ -91,20 +98,33 @@ export class SourceStack extends cdk.Stack {
       clientIds: [NAMES.audience],
     });
 
-    // Two ESC roles may assume the reader: the dispatcher Lambda (reads the queue depth) and the Batch job role (copies).
-    const trustedSubs = [NAMES.copyRole, NAMES.jobRole].map((r) => `arn:aws-eusc:iam::${dstAccount}:role/${r}`);
-    const reader = new iam.Role(this, 'Reader', {
-      roleName: NAMES.readerRole,
-      description: 'Read-only on the source bucket, for the ESC copy function only',
-      maxSessionDuration: cdk.Duration.hours(1),
-      assumedBy: new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
+    // Each ESC role has its own commercial role. The Batch job role (copies) reads the bucket and the queue; the dispatcher
+    // Lambda role only reads the queue depth.
+    // shortcut: trust is on the token subject (the ESC role ARN). An ESC admin who recreates that role could assume the reader;
+    // the token has no role unique id claim. Accepted as admin-equivalent, tighten with an ESC SCP in production.
+    const webIdentity = (role: string) =>
+      new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
         StringEquals: {
           [`${escIssuerHost}:aud`]: NAMES.audience,
-          [`${escIssuerHost}:sub`]: trustedSubs,
+          [`${escIssuerHost}:sub`]: `arn:aws-eusc:iam::${dstAccount}:role/${role}`,
           [`${escIssuerHost}:source_region`]: dstRegion,
         },
-      }),
+      });
+    const reader = new iam.Role(this, 'Reader', {
+      roleName: NAMES.readerRole,
+      description: 'Read-only on the source bucket, for the ESC Batch job role only',
+      maxSessionDuration: cdk.Duration.hours(1),
+      assumedBy: webIdentity(NAMES.jobRole),
     });
+    const dispatchReader = new iam.Role(this, 'DispatchReader', {
+      roleName: NAMES.dispatchReaderRole,
+      description: 'Reads the queue depth only, for the ESC dispatcher Lambda role only',
+      maxSessionDuration: cdk.Duration.hours(1),
+      assumedBy: webIdentity(NAMES.copyRole),
+    });
+    dispatchReader.addToPolicy(
+      new iam.PolicyStatement({ sid: 'QueueDepth', actions: ['sqs:GetQueueAttributes'], resources: [queue.queueArn] }),
+    );
     bucket.grantRead(reader); // s3:GetObject*, GetBucket*, List*, plus kms:Decrypt on the key
     reader.addToPolicy(
       new iam.PolicyStatement({
@@ -125,6 +145,7 @@ export class SourceStack extends cdk.Stack {
     );
 
     new cdk.CfnOutput(this, 'SourceBucket', { value: bucket.bucketName });
+    new cdk.CfnOutput(this, 'DispatchReaderRoleArn', { value: dispatchReader.roleArn });
     new cdk.CfnOutput(this, 'ReaderRoleArn', { value: reader.roleArn });
   }
 }

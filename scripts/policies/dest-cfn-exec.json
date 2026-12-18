@@ -5,9 +5,15 @@
    "Sid": "KmsCreate",
    "Effect": "Allow",
    "Action": [
-    "kms:CreateKey"
+    "kms:CreateKey",
+    "kms:TagResource"
    ],
-   "Resource": "*"
+   "Resource": "*",
+   "Condition": {
+    "StringEquals": {
+     "aws:RequestTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "KmsManage",
@@ -25,7 +31,12 @@
     "kms:ListResourceTags",
     "kms:UpdateKeyDescription"
    ],
-   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "KmsAlias",
@@ -35,10 +46,22 @@
     "kms:DeleteAlias",
     "kms:UpdateAlias"
    ],
-   "Resource": [
-    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:alias/esc-backup-*",
-    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
-   ]
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:alias/esc-backup-*"
+  },
+  {
+   "Sid": "KmsAliasKey",
+   "Effect": "Allow",
+   "Action": [
+    "kms:CreateAlias",
+    "kms:DeleteAlias",
+    "kms:UpdateAlias"
+   ],
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "S3Buckets",
@@ -62,16 +85,33 @@
    ]
   },
   {
-   "Sid": "IamRoles",
+   "Sid": "IamRolesWithBoundaryOnly",
    "Effect": "Allow",
    "Action": [
     "iam:CreateRole",
+    "iam:PutRolePolicy",
+    "iam:AttachRolePolicy",
+    "iam:PutRolePermissionsBoundary"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupDest-*"
+   ],
+   "Condition": {
+    "StringEquals": {
+     "iam:PermissionsBoundary": "arn:${PARTITION}:iam::${ACCOUNT}:policy/esc-s3-backup-dest-boundary"
+    }
+   }
+  },
+  {
+   "Sid": "IamRolesOther",
+   "Effect": "Allow",
+   "Action": [
     "iam:DeleteRole",
     "iam:GetRole",
     "iam:UpdateRole",
     "iam:UpdateRoleDescription",
     "iam:UpdateAssumeRolePolicy",
-    "iam:PutRolePolicy",
     "iam:DeleteRolePolicy",
     "iam:GetRolePolicy",
     "iam:TagRole",
@@ -79,19 +119,52 @@
     "iam:ListRolePolicies",
     "iam:ListAttachedRolePolicies",
     "iam:ListRoleTags",
-    "iam:PassRole"
+    "iam:DetachRolePolicy"
    ],
    "Resource": [
-    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-copy",
-    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupDest-*",
-    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-copy-job"
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupDest-*"
    ]
+  },
+  {
+   "Sid": "IamPassRole",
+   "Effect": "Allow",
+   "Action": "iam:PassRole",
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupDest-*"
+   ],
+   "Condition": {
+    "StringEquals": {
+     "iam:PassedToService": [
+      "lambda.amazonaws.com",
+      "lambda.amazonaws.eu",
+      "ecs-tasks.amazonaws.com",
+      "ecs-tasks.amazonaws.eu",
+      "batch.amazonaws.com",
+      "batch.amazonaws.eu",
+      "vpc-flow-logs.amazonaws.com",
+      "vpc-flow-logs.amazonaws.eu"
+     ]
+    }
+   }
+  },
+  {
+   "Sid": "DenyBoundaryRemoval",
+   "Effect": "Deny",
+   "Action": [
+    "iam:DeleteRolePermissionsBoundary"
+   ],
+   "Resource": "*"
   },
   {
    "Sid": "Lambda",
    "Effect": "Allow",
    "Action": "lambda:*",
-   "Resource": "arn:${PARTITION}:lambda:${REGION}:${ACCOUNT}:function:esc-backup-*"
+   "Resource": [
+    "arn:${PARTITION}:lambda:${REGION}:${ACCOUNT}:function:esc-backup-*",
+    "arn:${PARTITION}:lambda:${REGION}:${ACCOUNT}:function:EscBackupDest-*"
+   ]
   },
   {
    "Sid": "Events",
@@ -125,7 +198,8 @@
    ],
    "Resource": [
     "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/esc-backup-*",
-    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:EscBackupDest-*"
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:EscBackupDest-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/vpc/esc-backup-*"
    ]
   },
   {
@@ -178,7 +252,7 @@
     "batch:ListTagsForResource"
    ],
    "Resource": [
-    "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:compute-environment/*",
+    "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:compute-environment/esc-backup-*",
     "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:job-queue/esc-backup-*",
     "arn:${PARTITION}:batch:${REGION}:${ACCOUNT}:job-definition/esc-backup-*"
    ]
@@ -208,39 +282,71 @@
    }
   },
   {
-   "Sid": "Ec2Network",
+   "Sid": "Ec2Create",
    "Effect": "Allow",
    "Action": [
     "ec2:CreateVpc",
+    "ec2:CreateSubnet",
+    "ec2:CreateInternetGateway",
+    "ec2:CreateRouteTable",
+    "ec2:CreateSecurityGroup",
+    "ec2:CreateVpcEndpoint",
+    "ec2:CreateFlowLogs"
+   ],
+   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:*"
+  },
+  {
+   "Sid": "Ec2Tag",
+   "Effect": "Allow",
+   "Action": [
+    "ec2:CreateTags"
+   ],
+   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:*",
+   "Condition": {
+    "StringEquals": {
+     "ec2:CreateAction": [
+      "CreateVpc",
+      "CreateSubnet",
+      "CreateInternetGateway",
+      "CreateRouteTable",
+      "CreateSecurityGroup",
+      "CreateVpcEndpoint",
+      "CreateFlowLogs"
+     ]
+    }
+   }
+  },
+  {
+   "Sid": "Ec2ChangeProjectResources",
+   "Effect": "Allow",
+   "Action": [
     "ec2:DeleteVpc",
     "ec2:ModifyVpcAttribute",
-    "ec2:CreateSubnet",
     "ec2:DeleteSubnet",
     "ec2:ModifySubnetAttribute",
-    "ec2:CreateInternetGateway",
     "ec2:DeleteInternetGateway",
     "ec2:AttachInternetGateway",
     "ec2:DetachInternetGateway",
-    "ec2:CreateRouteTable",
     "ec2:DeleteRouteTable",
     "ec2:CreateRoute",
     "ec2:DeleteRoute",
     "ec2:AssociateRouteTable",
     "ec2:DisassociateRouteTable",
-    "ec2:CreateSecurityGroup",
     "ec2:DeleteSecurityGroup",
     "ec2:AuthorizeSecurityGroupEgress",
     "ec2:RevokeSecurityGroupEgress",
-    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "ec2:ModifyVpcEndpoint",
+    "ec2:DeleteVpcEndpoints",
+    "ec2:DeleteFlowLogs",
     "ec2:DeleteTags"
    ],
-   "Resource": [
-    "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:vpc/*",
-    "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:subnet/*",
-    "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:internet-gateway/*",
-    "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:route-table/*",
-    "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:security-group/*"
-   ]
+   "Resource": "arn:${PARTITION}:ec2:${REGION}:${ACCOUNT}:*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "Ec2Describe",

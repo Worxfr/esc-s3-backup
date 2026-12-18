@@ -5,9 +5,15 @@
    "Sid": "KmsCreate",
    "Effect": "Allow",
    "Action": [
-    "kms:CreateKey"
+    "kms:CreateKey",
+    "kms:TagResource"
    ],
-   "Resource": "*"
+   "Resource": "*",
+   "Condition": {
+    "StringEquals": {
+     "aws:RequestTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "KmsManage",
@@ -25,7 +31,12 @@
     "kms:ListResourceTags",
     "kms:UpdateKeyDescription"
    ],
-   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "KmsAlias",
@@ -35,10 +46,22 @@
     "kms:DeleteAlias",
     "kms:UpdateAlias"
    ],
-   "Resource": [
-    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:alias/esc-backup-*",
-    "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*"
-   ]
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:alias/esc-backup-*"
+  },
+  {
+   "Sid": "KmsAliasKey",
+   "Effect": "Allow",
+   "Action": [
+    "kms:CreateAlias",
+    "kms:DeleteAlias",
+    "kms:UpdateAlias"
+   ],
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
   },
   {
    "Sid": "S3Buckets",
@@ -62,27 +85,53 @@
    ]
   },
   {
-   "Sid": "IamRoles",
+   "Sid": "IamRolesWithBoundaryOnly",
    "Effect": "Allow",
    "Action": [
     "iam:CreateRole",
+    "iam:PutRolePolicy",
+    "iam:AttachRolePolicy",
+    "iam:PutRolePermissionsBoundary"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupSource-*"
+   ],
+   "Condition": {
+    "StringEquals": {
+     "iam:PermissionsBoundary": "arn:${PARTITION}:iam::${ACCOUNT}:policy/esc-s3-backup-source-boundary"
+    }
+   }
+  },
+  {
+   "Sid": "IamRolesOther",
+   "Effect": "Allow",
+   "Action": [
     "iam:DeleteRole",
     "iam:GetRole",
     "iam:UpdateRole",
     "iam:UpdateAssumeRolePolicy",
-    "iam:PutRolePolicy",
     "iam:DeleteRolePolicy",
     "iam:GetRolePolicy",
     "iam:TagRole",
     "iam:UntagRole",
     "iam:ListRolePolicies",
     "iam:ListAttachedRolePolicies",
-    "iam:ListRoleTags"
+    "iam:ListRoleTags",
+    "iam:DetachRolePolicy"
    ],
    "Resource": [
-    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-reader",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
     "arn:${PARTITION}:iam::${ACCOUNT}:role/EscBackupSource-*"
    ]
+  },
+  {
+   "Sid": "DenyBoundaryRemoval",
+   "Effect": "Deny",
+   "Action": [
+    "iam:DeleteRolePermissionsBoundary"
+   ],
+   "Resource": "*"
   },
   {
    "Sid": "IamOidcProvider",

@@ -79,19 +79,27 @@ Source of truth: [`docs/architecture.svg`](docs/architecture.svg), built by `pyt
 Why not DataSync: it cannot read an S3 bucket of another partition without a long-term key.
 
 ## Security
-- GitHub to AWS by OIDC only. The deploy roles trust this repo's `main` branch and nothing else.
+- GitHub to AWS by OIDC only. The deploy roles trust one subject: the `production` environment of this repo. That environment needs a reviewer's approval and allows `main` only, so a push to `main` waits in GitHub until the owner approves it. Installs (`npm ci --ignore-scripts`, `pip --require-hashes`) run in the `test` job, which has no `id-token` permission. The deploy jobs only unpack its artifact.
 - Own CDK bootstrap (qualifier `escbkp`) and own least-privilege CloudFormation execution policies. Shared roles are not touched.
-- The reader role trusts two ESC roles (`sub`: the dispatcher Lambda role and the job role), one audience and one source region. It is read-only, with an explicit deny on writes.
-- Only the job role writes the backup bucket. It only adds copies. An explicit deny blocks deletes and lock changes. The Lambda role cannot write any object.
-- Network: the job runs in public subnets of its own VPC, with a public IPv4 address. There is no NAT gateway, because it costs money all day. The security group has no inbound rule and allows outbound 443 only. The trade-off: a public address per running job (billed per hour), and no private path to the AWS services.
+- The CloudFormation execution role cannot make an admin role. It can create or change a role only if the role carries the permissions boundary `esc-s3-backup-<side>-boundary` (made by `scripts/setup-oidc.sh`). The boundary denies `iam:*`, and on the ESC side it denies deletes and Object Lock changes. CDK puts the boundary on every role. KMS, EC2 and Batch rights of that role are limited by the `Project` tag or the `esc-backup-*` name, and `iam:PassRole` is limited by `iam:PassedToService`.
+- The reader role `esc-backup-reader` trusts only the ESC job role (`sub`), one audience and one source region. It is read-only, with an explicit deny on writes. The dispatcher Lambda role has its own commercial role, `esc-backup-dispatch-reader`, which can only read the queue depth. The trust is on the role ARN in the token `sub`: an ESC admin who recreates the job role could assume the reader. The token has no role id claim, so this is accepted here. Use an ESC service control policy in production.
+- Only the job role writes the backup bucket. It only adds copies. An explicit deny blocks deletes, lock changes, retention changes and legal holds. The Lambda role cannot write any object.
+- Object Lock stays in governance mode (30 days), so the demo can be cleaned up. The bucket policy denies `s3:BypassGovernanceRetention`, `s3:PutObjectRetention` and `s3:PutObjectLegalHold` to everyone except the break-glass role. The KMS key policies (backup key, log key, source key) deny `kms:ScheduleKeyDeletion`, `kms:PutKeyPolicy` and `kms:DisableKey` to everyone except the CloudFormation execution role and the break-glass role. See Break-glass below.
+- Logs: the log groups are KMS-encrypted. The ESC VPC has an S3 gateway endpoint and flow logs (30 days, encrypted). The default security group has no rules. The container has a read-only root file system, and its base image is pinned by digest.
+- Network: the job runs in public subnets of its own VPC, with a public IPv4 address. There is no NAT gateway, because it costs money all day. The security group has no inbound rule and allows outbound 443 only. The trade-off: a public address per running job (billed per hour). Only S3 has a private path (the gateway endpoint). The public address stays for now. For production, use private subnets with interface endpoints (ECR, logs, STS, Batch) and restrict the egress.
 - Buckets: KMS, versioning, public access blocked, TLS only, access logs. Actions are pinned by SHA.
+
+## Break-glass
+
+One IAM role name, `esc-backup-break-glass`, is exempt from the lock and key protections above. The code never creates it, so nobody can use it by default. To use it, an admin of the account creates a role with that exact name (for example with a trust to a named person, an MFA condition and a short session), does the one thing needed (for example `s3:PutObjectRetention` on an object, or `kms:ScheduleKeyDeletion` to remove the demo), then deletes the role. Do this on the side that needs it (commercial for the source key, ESC for the backup bucket and keys). The policies match the role only by its ARN, so it works even though it does not exist while idle. Every use shows in CloudTrail. Normal changes to the keys go through the deploy, because the CloudFormation execution role is exempt too.
 
 ## Setup (once, by an admin)
 
 1. Enable outbound federation in the ESC account: `aws iam enable-outbound-web-identity-federation`.
 2. Run `SIDE=source PROFILE=my-commercial-admin ./scripts/setup-oidc.sh` and `SIDE=dest PROFILE=my-esc-admin ./scripts/setup-oidc.sh` (`PROFILE` is your AWS CLI admin profile for that side. It is required.).
 3. Set the repo secret `ESC_ISSUER_HOST` by hand (`gh secret set ESC_ISSUER_HOST`) (the issuer host of your ESC account). The script in step 2 sets the other values (`SRC_*`, `DST_*`: account id and role ARN as secrets, region as a variable) for its side, so run it for both sides.
-4. Push to `main`. The deploy builds the job image (Docker, ARM64 through QEMU on the runner) and publishes it to the project's own ECR repository from the `escbkp` bootstrap.
+4. Create the GitHub environment `production` (required reviewer, deployment branch `main` only). `setup-oidc.sh` trusts only that environment, so re-run it for both sides after you change the subject.
+5. Push to `main`, then approve the deployment in GitHub. The deploy builds the job image (Docker, ARM64 through QEMU on the runner) and publishes it to the project's own ECR repository from the `escbkp` bootstrap.
 
 ## Cost estimate
 

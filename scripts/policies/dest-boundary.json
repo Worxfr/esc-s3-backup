@@ -1,0 +1,56 @@
+{
+ "Version": "2012-10-17",
+ "Statement": [
+  {
+   "Sid": "AllowedForProjectRoles",
+   "Effect": "Allow",
+   "Action": [
+    "s3:*",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:Encrypt",
+    "kms:GenerateDataKey*",
+    "kms:ReEncrypt*",
+    "sts:GetWebIdentityToken",
+    "batch:SubmitJob",
+    "batch:ListJobs",
+    "logs:CreateLogStream",
+    "logs:PutLogEvents",
+    "logs:DescribeLogStreams",
+    "logs:DescribeLogGroups",
+    "ecr:GetAuthorizationToken",
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:BatchGetImage",
+    "ec2:DescribeSecurityGroups",
+    "ec2:RevokeSecurityGroupIngress",
+    "ec2:RevokeSecurityGroupEgress",
+    "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:AuthorizeSecurityGroupEgress"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverIam",
+   "Effect": "Deny",
+   "Action": [
+    "iam:*",
+    "organizations:*",
+    "account:*"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverTouchTheLock",
+   "Effect": "Deny",
+   "Action": [
+    "s3:BypassGovernanceRetention",
+    "s3:PutObjectRetention",
+    "s3:PutObjectLegalHold",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:DeleteObject*"
+   ],
+   "Resource": "*"
+  }
+ ]
+}
