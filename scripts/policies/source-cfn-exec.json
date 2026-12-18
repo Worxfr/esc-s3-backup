@@ -118,7 +118,8 @@
     "iam:ListRolePolicies",
     "iam:ListAttachedRolePolicies",
     "iam:ListRoleTags",
-    "iam:DetachRolePolicy"
+    "iam:DetachRolePolicy",
+    "iam:UpdateRoleDescription"
    ],
    "Resource": [
     "arn:${PARTITION}:iam::${ACCOUNT}:role/esc-backup-*",
