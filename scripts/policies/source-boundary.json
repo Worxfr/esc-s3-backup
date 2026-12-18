@@ -1,0 +1,34 @@
+{
+ "Version": "2012-10-17",
+ "Statement": [
+  {
+   "Sid": "AllowedForProjectRoles",
+   "Effect": "Allow",
+   "Action": [
+    "s3:GetObject*",
+    "s3:GetBucket*",
+    "s3:List*",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:Encrypt",
+    "kms:GenerateDataKey*",
+    "kms:ReEncrypt*",
+    "sqs:ReceiveMessage",
+    "sqs:DeleteMessage",
+    "sqs:ChangeMessageVisibility",
+    "sqs:GetQueueAttributes"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverIam",
+   "Effect": "Deny",
+   "Action": [
+    "iam:*",
+    "organizations:*",
+    "account:*"
+   ],
+   "Resource": "*"
+  }
+ ]
+}

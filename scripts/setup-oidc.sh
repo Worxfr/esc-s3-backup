@@ -26,9 +26,10 @@ if ! $AWS iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROV
   $AWS iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
 fi
 
-# Only the main branch of this repo may deploy. GitHub may send the subject with immutable ids: trust both spellings.
+# Only a job of the `production` environment of this repo may deploy (the environment needs a reviewer and allows main only).
+# GitHub may send the subject with immutable ids: trust both spellings.
 OWNER_ID=$(gh api "repos/$REPO" --jq .owner.id); REPO_ID=$(gh api "repos/$REPO" --jq .id)
-SUBS="[\"repo:$REPO:ref:refs/heads/main\",\"repo:${REPO%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID:ref:refs/heads/main\"]"
+SUBS="[\"repo:$REPO:environment:production\",\"repo:${REPO%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID:environment:production\"]"
 TRUST="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"$PROVIDER\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\"},\"StringLike\":{\"token.actions.githubusercontent.com:sub\":$SUBS}}}]}"
 POLICY="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"CdkBootstrapRoles\",\"Effect\":\"Allow\",\"Action\":\"sts:AssumeRole\",\"Resource\":[\"arn:$PARTITION:iam::$ACCOUNT:role/cdk-$QUALIFIER-deploy-role-$ACCOUNT-$REGION\",\"arn:$PARTITION:iam::$ACCOUNT:role/cdk-$QUALIFIER-file-publishing-role-$ACCOUNT-$REGION\",\"arn:$PARTITION:iam::$ACCOUNT:role/cdk-$QUALIFIER-image-publishing-role-$ACCOUNT-$REGION\",\"arn:$PARTITION:iam::$ACCOUNT:role/cdk-$QUALIFIER-lookup-role-$ACCOUNT-$REGION\"]},{\"Sid\":\"Describe\",\"Effect\":\"Allow\",\"Action\":[\"cloudformation:DescribeStacks\"],\"Resource\":\"*\"}]}"
 
@@ -41,25 +42,52 @@ fi
 $AWS iam put-role-policy --role-name $ROLE --policy-name deploy --policy-document "$POLICY"
 ROLE_ARN=$($AWS iam get-role --role-name $ROLE --query Role.Arn --output text)
 
-# Dedicated least-privilege CloudFormation execution policy for this side only.
-EXEC_JSON=$(sed "s/\${PARTITION}/$PARTITION/g;s/\${ACCOUNT}/$ACCOUNT/g;s/\${REGION}/$REGION/g" "$(dirname "$0")/policies/$SIDE-cfn-exec.json")
-EXEC_ARN=arn:$PARTITION:iam::$ACCOUNT:policy/$EXEC_POLICY
-if $AWS iam get-policy --policy-arn "$EXEC_ARN" >/dev/null 2>&1; then
-  if [ "$($AWS iam list-policy-versions --policy-arn "$EXEC_ARN" --query 'length(Versions)' --output text)" -ge 5 ]; then
-    $AWS iam delete-policy-version --policy-arn "$EXEC_ARN" \
-      --version-id "$($AWS iam list-policy-versions --policy-arn "$EXEC_ARN" --query 'Versions[?!IsDefaultVersion]|[-1].VersionId' --output text)"
+# Create or update a managed policy from a JSON file (keeps at most 5 versions).
+put_policy() { # name file description
+  local arn=arn:$PARTITION:iam::$ACCOUNT:policy/$1 json
+  json=$(sed "s/\${PARTITION}/$PARTITION/g;s/\${ACCOUNT}/$ACCOUNT/g;s/\${REGION}/$REGION/g" "$2")
+  if $AWS iam get-policy --policy-arn "$arn" >/dev/null 2>&1; then
+    if [ "$($AWS iam list-policy-versions --policy-arn "$arn" --query 'length(Versions)' --output text)" -ge 5 ]; then
+      $AWS iam delete-policy-version --policy-arn "$arn" \
+        --version-id "$($AWS iam list-policy-versions --policy-arn "$arn" --query 'Versions[?!IsDefaultVersion]|[-1].VersionId' --output text)"
+    fi
+    $AWS iam create-policy-version --policy-arn "$arn" --policy-document "$json" --set-as-default >/dev/null
+  else
+    $AWS iam create-policy --policy-name "$1" --policy-document "$json" --description "$3" --tags Key=Project,Value=esc-s3-backup >/dev/null
   fi
-  $AWS iam create-policy-version --policy-arn "$EXEC_ARN" --policy-document "$EXEC_JSON" --set-as-default >/dev/null
-else
-  $AWS iam create-policy --policy-name $EXEC_POLICY --policy-document "$EXEC_JSON" \
-    --description "CloudFormation execution policy for the esc-s3-backup $SIDE stack only" --tags Key=Project,Value=esc-s3-backup >/dev/null
-fi
+}
+POLICIES="$(dirname "$0")/policies"
+
+# Permissions boundary: every role CDK creates for this project must carry it, and the exec role below can create roles
+# only with it. A role of this project can therefore never get IAM, Organizations or Object Lock bypass rights.
+BOUNDARY=esc-s3-backup-$SIDE-boundary
+BOUNDARY_ARN=arn:$PARTITION:iam::$ACCOUNT:policy/$BOUNDARY
+put_policy $BOUNDARY "$POLICIES/$SIDE-boundary.json" "Permissions boundary for the esc-s3-backup $SIDE roles"
+
+# Dedicated least-privilege CloudFormation execution policies for this side only (one policy holds 6144 characters at most,
+# so a side may have several files: <side>-cfn-exec.json, <side>-cfn-exec-2.json, ...).
+EXEC_ARNS=""
+for file in "$POLICIES/$SIDE-cfn-exec.json" "$POLICIES"/$SIDE-cfn-exec-[0-9].json; do
+  [ -f "$file" ] || continue
+  suffix=$(basename "$file" .json); suffix=${suffix#$SIDE-cfn-exec}
+  put_policy "$EXEC_POLICY$suffix" "$file" "CloudFormation execution policy for the esc-s3-backup $SIDE stack only"
+  EXEC_ARNS="${EXEC_ARNS:+$EXEC_ARNS,}arn:$PARTITION:iam::$ACCOUNT:policy/$EXEC_POLICY$suffix"
+done
+
+# Roles that already exist (from an earlier deploy) get the boundary now: the exec role may only update bounded roles.
+for r in $($AWS iam list-roles --query "Roles[?starts_with(RoleName,'esc-backup-')||starts_with(RoleName,'EscBackup')].RoleName" --output text); do
+  $AWS iam put-role-permissions-boundary --role-name "$r" --permissions-boundary "$BOUNDARY_ARN"
+done
 
 # Own CDK bootstrap with that policy as the CloudFormation execution policy (idempotent).
 # Dummy values: bootstrap only needs the app to exist, not to synthesize.
 (cd "$(dirname "$0")/../infra" && SRC_ACCOUNT_ID=0 SRC_REGION=x DST_ACCOUNT_ID=0 DST_REGION=x ESC_ISSUER_HOST=x \
   npx cdk bootstrap "aws://$ACCOUNT/$REGION" --qualifier $QUALIFIER --toolkit-stack-name CDKToolkit-$QUALIFIER \
-  --cloudformation-execution-policies "$EXEC_ARN" --profile "$PROFILE")
+  --cloudformation-execution-policies "$EXEC_ARNS" --profile "$PROFILE")
+
+# Scan the container images on push (the bootstrap template of older CLI versions leaves it off). Absent on the first run.
+$AWS ecr put-image-scanning-configuration --repository-name "cdk-$QUALIFIER-container-assets-$ACCOUNT-$REGION" \
+  --image-scanning-configuration scanOnPush=true >/dev/null 2>&1 || true
 
 # Ids and ARN go in repo secrets (not credentials, but Actions masks secrets in logs); the region is a plain variable.
 gh secret set ${VP}_AWS_ROLE_ARN --repo "$REPO" --body "$ROLE_ARN"

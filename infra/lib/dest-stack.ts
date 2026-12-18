@@ -15,7 +15,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
-import { NAMES, queueUrl } from './names';
+import { NAMES, protectKey, queueUrl } from './names';
 
 export interface DestProps extends cdk.StackProps {
   srcAccount: string;
@@ -40,6 +40,21 @@ export class DestStack extends cdk.Stack {
       description: 'Encrypts the ESC backup bucket',
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
+
+    // Nobody but the CloudFormation execution role and the break-glass role may schedule this key for deletion, disable it
+    // or replace its policy. See "Break-glass" in the README.
+    key.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    // A second key for the log groups, so the CloudWatch Logs service never gets access to the backup key.
+    const logKey = new kms.Key(this, 'LogKey', {
+      alias: 'alias/esc-backup-logs',
+      enableKeyRotation: true,
+      description: 'Encrypts the log groups of the ESC backup',
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    });
+    logKey.addToResourcePolicy(protectKey(this.partition, this.account, this.region));
+    // Every role this stack creates carries the boundary (created by scripts/setup-oidc.sh): no role of this stack can ever
+    // gain IAM, Organizations or Object Lock bypass rights, whatever its policy says.
+    iam.PermissionsBoundary.of(this).apply(iam.ManagedPolicy.fromManagedPolicyName(this, 'Boundary', NAMES.boundary('dest')));
 
     const accessLogs = new s3.Bucket(this, 'AccessLogs', {
       encryption: s3.BucketEncryption.S3_MANAGED,
@@ -66,6 +81,21 @@ export class DestStack extends cdk.Stack {
       lifecycleRules: [{ abortIncompleteMultipartUploadAfter: cdk.Duration.days(7) }],
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
+
+    // Governance mode stays (compliance mode would block cleaning up the demo). Only the break-glass role may shorten or
+    // bypass the lock, change retention or place a legal hold.
+    backup.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: 'OnlyBreakGlassTouchesTheLock',
+        effect: iam.Effect.DENY,
+        principals: [new iam.AnyPrincipal()],
+        actions: ['s3:BypassGovernanceRetention', 's3:PutObjectRetention', 's3:PutObjectLegalHold'],
+        resources: [backup.arnForObjects('*')],
+        conditions: {
+          ArnNotLike: { 'aws:PrincipalArn': `arn:${this.partition}:iam::${this.account}:role/${NAMES.breakGlassRole}` },
+        },
+      }),
+    );
 
     const stsToken = (r: iam.Role) =>
       r.addToPolicy(
@@ -94,7 +124,14 @@ export class DestStack extends cdk.Stack {
       new iam.PolicyStatement({
         sid: 'NoDelete',
         effect: iam.Effect.DENY,
-        actions: ['s3:DeleteObject*', 's3:PutBucketObjectLockConfiguration', 's3:BypassGovernanceRetention', 's3:PutBucket*'],
+        actions: [
+          's3:DeleteObject*',
+          's3:PutBucketObjectLockConfiguration',
+          's3:BypassGovernanceRetention',
+          's3:PutObjectRetention',
+          's3:PutObjectLegalHold',
+          's3:PutBucket*',
+        ],
         resources: [backup.bucketArn, backup.arnForObjects('*')],
       }),
     );
@@ -106,7 +143,7 @@ export class DestStack extends cdk.Stack {
       maxAzs: 2,
       natGateways: 0,
       subnetConfiguration: [{ name: 'public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 26 }],
-      restrictDefaultSecurityGroup: false, // the custom resource of that feature needs a Lambda and a role: not used
+      restrictDefaultSecurityGroup: true, // removes every rule of the default security group (a small custom resource does it)
     });
     const jobSg = new ec2.SecurityGroup(this, 'JobSg', {
       vpc,
@@ -115,7 +152,19 @@ export class DestStack extends cdk.Stack {
     });
     jobSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), 'HTTPS to STS, SQS, S3, KMS, ECR and logs');
 
+    // Free S3 gateway endpoint: S3 traffic of the jobs stays on the AWS network.
+    vpc.addGatewayEndpoint('S3', { service: ec2.GatewayVpcEndpointAwsService.S3 });
+    // Flow logs: who talked to what, kept 30 days, encrypted.
+    const flowLogs = new logs.LogGroup(this, 'FlowLogs', {
+      logGroupName: '/aws/vpc/esc-backup-flow',
+      retention: logs.RetentionDays.ONE_MONTH,
+      encryptionKey: logKey,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    });
+    vpc.addFlowLog('Flow', { destination: ec2.FlowLogDestination.toCloudWatchLogs(flowLogs), trafficType: ec2.FlowLogTrafficType.ALL });
+
     const jobLogs = new logs.LogGroup(this, 'JobLogs', {
+      encryptionKey: logKey,
       retention: logs.RetentionDays.ONE_YEAR,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
@@ -126,6 +175,7 @@ export class DestStack extends cdk.Stack {
       cpu: 1,
       memory: cdk.Size.gibibytes(2),
       assignPublicIp: true,
+      readonlyRootFilesystem: true,
       jobRole,
       logging: ecs.LogDriver.awsLogs({ streamPrefix: 'job', logGroup: jobLogs }),
       environment: {
@@ -153,6 +203,7 @@ export class DestStack extends cdk.Stack {
     });
 
     const computeEnv = new batch.FargateComputeEnvironment(this, 'JobEnv', {
+      computeEnvironmentName: 'esc-backup-env',
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
       securityGroups: [jobSg],
@@ -183,6 +234,7 @@ export class DestStack extends cdk.Stack {
     role.addToPolicy(new iam.PolicyStatement({ sid: 'ListJobs', actions: ['batch:ListJobs'], resources: ['*'] }));
 
     const logGroup = new logs.LogGroup(this, 'Logs', {
+      encryptionKey: logKey,
       retention: logs.RetentionDays.ONE_YEAR,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
@@ -201,7 +253,7 @@ export class DestStack extends cdk.Stack {
       reservedConcurrentExecutions: 1,
       environment: {
         SRC_REGION: srcRegion,
-        SRC_ROLE_ARN: `arn:aws:iam::${srcAccount}:role/${NAMES.readerRole}`,
+        SRC_ROLE_ARN: `arn:aws:iam::${srcAccount}:role/${NAMES.dispatchReaderRole}`, // queue depth only
         AUDIENCE: NAMES.audience,
         QUEUE_URL: queueUrl(srcAccount, srcRegion),
         JOB_QUEUE: jobQueue.jobQueueArn,
