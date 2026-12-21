@@ -207,5 +207,56 @@ class LogGroupKeys(unittest.TestCase):
                 self.assertIn('"Service": "logs.', policy, f"{os.path.basename(f)}: {name}")
 
 
+class Teardown(unittest.TestCase):
+    """The teardown role deletes what the stacks retain. It must never get what the design keeps out of reach."""
+    FORBIDDEN = {
+        "s3:BypassGovernanceRetention", "s3:PutObjectRetention", "s3:PutObjectLegalHold", "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:PutKeyPolicy",
+    }
+    NO_RESOURCE = {"s3:ListAllMyBuckets", "logs:DescribeLogGroups", "cloudformation:DescribeStacks"}
+
+    def test_policy_has_no_iam_no_lock_bypass_no_key_deletion(self):
+        for side in ("source", "dest"):
+            st = load(f"{side}-teardown.json")
+            allowed = {x for s in st if s["Effect"] == "Allow" for x in acts(s)}
+            denied = {x for s in st if s["Effect"] == "Deny" for x in acts(s)}
+            self.assertFalse(allowed & self.FORBIDDEN, side)
+            self.assertTrue(self.FORBIDDEN <= denied, side)
+            self.assertIn("iam:*", denied)
+            self.assertFalse({a for a in allowed if a.startswith("iam:") or a.endswith(":*")}, side)
+            for s in st:
+                if s["Effect"] == "Allow" and s["Resource"] == "*":
+                    self.assertLessEqual(acts(s), self.NO_RESOURCE, (side, s["Sid"]))
+
+    def test_deletes_are_scoped_to_project_names(self):
+        for side in ("source", "dest"):
+            for s in load(f"{side}-teardown.json"):
+                if s["Effect"] == "Allow" and acts(s) & {"s3:DeleteBucket", "s3:DeleteObjectVersion", "logs:DeleteLogGroup", "ecr:BatchDeleteImage"}:
+                    res = [s["Resource"]] if isinstance(s["Resource"], str) else s["Resource"]
+                    for r in res:
+                        self.assertRegex(r, r"(esc-?backup|EscBackup|cdk-escbkp)", (side, s["Sid"], r))
+
+    def test_workflow_is_manual_confirmed_main_only_and_pinned(self):
+        import re
+        with open(os.path.join(ROOT, ".github", "workflows", "teardown.yml")) as f:
+            text = f.read()
+        on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("workflow_dispatch:", on)
+        for trigger in ("push:", "pull_request", "schedule:", "workflow_run", "workflow_call"):
+            self.assertNotIn(trigger, on)
+        self.assertIn('"destroy esc-s3-backup"', text)
+        self.assertIn("refs/heads/main", text)
+        self.assertEqual(text.count("environment: production"), 2)
+        self.assertEqual(text.count("id-token: write"), 2)  # only the two AWS jobs
+        for line in re.findall(r"uses: (\S+)", text):
+            self.assertRegex(line, r"@[0-9a-f]{40}$", line)
+
+    def test_trust_of_the_teardown_role_pins_the_workflow_file(self):
+        with open(os.path.join(HERE, "setup-oidc.sh")) as f:
+            text = f.read()
+        self.assertIn("job_workflow_ref", text)
+        self.assertIn("/.github/workflows/teardown.yml@refs/heads/main", text)
+
+
 if __name__ == "__main__":
     unittest.main()

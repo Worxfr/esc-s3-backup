@@ -3,7 +3,7 @@
 # Usage: REPO=<you>/<repo> SIDE=source PROFILE=my-commercial-admin ./scripts/setup-oidc.sh   (commercial account)
 #        REPO=<you>/<repo> SIDE=dest   PROFILE=my-esc-admin ./scripts/setup-oidc.sh   (ESC account)
 # Needs: aws CLI v2, gh (logged in, admin of the repo), Node 22 and `cd infra && npm ci` done first (the script runs cdk bootstrap).
-# Idempotent. The deploy role can only assume this project's CDK bootstrap roles. No static AWS key is created.
+# Idempotent. Also creates the teardown role (see below). The deploy role can only assume this project's CDK bootstrap roles. No static AWS key is created.
 # The shared hnb659fds bootstrap and any shared exec policy are never used or changed.
 set -euo pipefail
 SIDE=${SIDE:?set SIDE=source or SIDE=dest}
@@ -84,6 +84,25 @@ for file in "$POLICIES/$SIDE-cfn-exec.json" "$POLICIES"/$SIDE-cfn-exec-[0-9].jso
   EXEC_ARNS="${EXEC_ARNS:+$EXEC_ARNS,}arn:$PARTITION:iam::$ACCOUNT:policy/$EXEC_POLICY$suffix"
 done
 
+# Teardown role, used only by .github/workflows/teardown.yml (manual, typed confirmation). It is a second role so the deploy role
+# never gets delete rights: the trust accepts the production environment AND that workflow file on main (job_workflow_ref).
+# It can run `cdk destroy` (same bootstrap roles as the deploy role) and clean what the stacks retain, but its policy denies IAM,
+# the Object Lock bypass, bucket policy changes and key deletion. See "Cleanup" in the README.
+TD_ROLE=esc-s3-backup-$SIDE-github-teardown
+TD_POLICY=esc-s3-backup-$SIDE-teardown
+put_policy $TD_POLICY "$POLICIES/$SIDE-teardown.json" "Teardown rights of the esc-s3-backup $SIDE side (no IAM, no lock bypass)"
+WF="${REPO}/.github/workflows/teardown.yml@refs/heads/main"
+WF_IDS="${REPO%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID/.github/workflows/teardown.yml@refs/heads/main"
+TD_TRUST="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"$PROVIDER\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\"},\"StringLike\":{\"token.actions.githubusercontent.com:sub\":$SUBS,\"token.actions.githubusercontent.com:job_workflow_ref\":[\"$WF\",\"$WF_IDS\"]}}}]}"
+if $AWS iam get-role --role-name $TD_ROLE >/dev/null 2>&1; then
+  $AWS iam update-assume-role-policy --role-name $TD_ROLE --policy-document "$TD_TRUST"
+else
+  $AWS iam create-role --role-name $TD_ROLE --assume-role-policy-document "$TD_TRUST" --max-session-duration 3600 \
+    --description "GitHub Actions teardown for $REPO ($SIDE)" --tags Key=Project,Value=esc-s3-backup >/dev/null
+fi
+$AWS iam attach-role-policy --role-name $TD_ROLE --policy-arn "arn:$PARTITION:iam::$ACCOUNT:policy/$TD_POLICY"
+TD_ROLE_ARN=$($AWS iam get-role --role-name $TD_ROLE --query Role.Arn --output text)
+
 # Roles that already exist (from an earlier deploy) get the boundary now: the exec role may only update bounded roles.
 for r in $($AWS iam list-roles --query "Roles[?starts_with(RoleName,'esc-backup-')||starts_with(RoleName,'EscBackup')].RoleName" --output text); do
   $AWS iam put-role-permissions-boundary --role-name "$r" --permissions-boundary "$BOUNDARY_ARN"
@@ -101,6 +120,8 @@ $AWS ecr put-image-scanning-configuration --repository-name "cdk-$QUALIFIER-cont
 
 # Ids and ARN go in repo secrets (not credentials, but Actions masks secrets in logs); the region is a plain variable.
 gh secret set ${VP}_AWS_ROLE_ARN --repo "$REPO" --body "$ROLE_ARN"
+gh secret set ${VP}_TEARDOWN_ROLE_ARN --repo "$REPO" --body "$TD_ROLE_ARN"
 gh secret set ${VP}_ACCOUNT_ID   --repo "$REPO" --body "$ACCOUNT"
 gh variable set ${VP}_REGION       --repo "$REPO" --body "$REGION"
 echo "role=$ROLE_ARN"
+echo "teardown role=$TD_ROLE_ARN"

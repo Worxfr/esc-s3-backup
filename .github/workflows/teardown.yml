@@ -1,0 +1,146 @@
+# MANUAL TEARDOWN of everything this project deployed, in both accounts. Nothing runs it except a person pressing the button.
+# - workflow_dispatch only, on main only, and the typed text must match: anything else fails in the first job.
+# - Both stacks run in the `production` environment, so a required reviewer (when one is set) approves each of them.
+# - It shares the deploy concurrency groups, so a deploy and a teardown never run together.
+# - Each side uses its own teardown role (scripts/setup-oidc.sh): the trust accepts only this workflow file on main.
+#   Its policy cannot touch IAM, the Object Lock, the bucket policy or key deletion.
+# What stays, on purpose, and is printed at the end of each job: locked backup objects (Object Lock, 30 days, governance),
+# the KMS keys (their key policy lets only the break-glass role schedule deletion), the OIDC providers, the deploy and teardown
+# roles, CDKToolkit-escbkp. README, "Cleanup", has the last commands for the owner.
+name: teardown
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "destroy esc-s3-backup" to delete the stacks and the unlocked leftovers in both accounts'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CDK_DISABLE_VERSION_CHECK: "1"
+
+jobs:
+  confirm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The input and the ref go through env, never into the script text.
+      - name: Check the typed confirmation and the branch
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then echo "The teardown runs on main only." >&2; exit 1; fi
+          if [ "$CONFIRM" != "destroy esc-s3-backup" ]; then echo "The confirmation text does not match. Nothing was changed." >&2; exit 1; fi
+
+  # Same build and checks as deploy.yml. No id-token here: every install runs in this job, the AWS jobs only unpack its artifact.
+  test:
+    needs: confirm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: infra/package-lock.json }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Build the Lambda package (cdk needs the folder to synthesize)
+        run: |
+          pip install -q --require-hashes --target infra/lambda/package -r infra/lambda/requirements.txt
+          cp infra/lambda/handler.py infra/lambda/package/
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npx tsc --noEmit
+        working-directory: infra
+      - name: cdk synth with placeholder ids, nothing is deployed
+        working-directory: infra
+        env:
+          SRC_ACCOUNT_ID: "111111111111"
+          SRC_REGION: eu-central-1
+          DST_ACCOUNT_ID: "222222222222"
+          DST_REGION: eusc-de-east-1
+          ESC_ISSUER_HOST: 00000000-0000-0000-0000-000000000000.tokens.sts.global.api.amazonwebservices.eu
+        run: npx cdk synth -q
+      - name: IAM guard tests (policies and synthesized roles)
+        run: python -m unittest scripts/test_policies.py
+      - name: Pack what the AWS jobs need
+        run: tar czf deploy-deps.tgz infra/node_modules infra/lambda/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: teardown-deps, path: deploy-deps.tgz, retention-days: 1 }
+
+  # ESC first: its jobs read the commercial queue, so they go before the queue does.
+  teardown-dest:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency: { group: esc-s3-backup-deploy-dest, cancel-in-progress: false }
+    environment: production
+    permissions: { contents: read, id-token: write }
+    env:
+      SRC_ACCOUNT_ID: ${{ secrets.SRC_ACCOUNT_ID }}
+      SRC_REGION: ${{ vars.SRC_REGION }}
+      DST_ACCOUNT_ID: ${{ secrets.DST_ACCOUNT_ID }}
+      DST_REGION: ${{ vars.DST_REGION }}
+      ESC_ISSUER_HOST: ${{ secrets.ESC_ISSUER_HOST }}
+      AWS_REGION: ${{ vars.DST_REGION }}
+    steps:
+      # Ids, issuer host and role ARNs are repo secrets: Actions masks them everywhere.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: teardown-deps }
+      - name: Unpack the dependencies built by the test job (no install runs here)
+        run: tar xzf deploy-deps.tgz
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.DST_TEARDOWN_ROLE_ARN }}
+          aws-region: ${{ vars.DST_REGION }}
+          audience: sts.amazonaws.com
+      - name: Record the KMS keys of the stack
+        run: scripts/teardown-cleanup.sh keys dest
+      - name: cdk destroy (ESC)
+        working-directory: infra
+        run: npx cdk destroy EscBackupDest --force
+      - name: Clean what the stack retained, report what must wait
+        run: scripts/teardown-cleanup.sh clean dest
+
+  teardown-source:
+    needs: teardown-dest
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency: { group: esc-s3-backup-deploy, cancel-in-progress: false }
+    environment: production
+    permissions: { contents: read, id-token: write }
+    env:
+      SRC_ACCOUNT_ID: ${{ secrets.SRC_ACCOUNT_ID }}
+      SRC_REGION: ${{ vars.SRC_REGION }}
+      DST_ACCOUNT_ID: ${{ secrets.DST_ACCOUNT_ID }}
+      DST_REGION: ${{ vars.DST_REGION }}
+      ESC_ISSUER_HOST: ${{ secrets.ESC_ISSUER_HOST }}
+      AWS_REGION: ${{ vars.SRC_REGION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: teardown-deps }
+      - name: Unpack the dependencies built by the test job (no install runs here)
+        run: tar xzf deploy-deps.tgz
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.SRC_TEARDOWN_ROLE_ARN }}
+          aws-region: ${{ vars.SRC_REGION }}
+          audience: sts.amazonaws.com
+      - name: Record the KMS keys of the stack
+        run: scripts/teardown-cleanup.sh keys source
+      - name: cdk destroy (commercial)
+        working-directory: infra
+        run: npx cdk destroy EscBackupSource --force
+      - name: Clean what the stack retained, report what must wait
+        run: scripts/teardown-cleanup.sh clean source
