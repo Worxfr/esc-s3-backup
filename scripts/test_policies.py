@@ -257,6 +257,29 @@ class Teardown(unittest.TestCase):
         self.assertIn("job_workflow_ref", text)
         self.assertIn("/.github/workflows/teardown.yml@refs/heads/main", text)
 
+    def test_cleanup_survives_quiet_delete_with_no_output(self):
+        """A quiet bulk delete prints nothing on success; the script must count 0 errors, not crash."""
+        import subprocess
+        import tempfile
+        stub = """#!/bin/bash
+case "$1 $2" in
+  "s3api list-buckets") echo bucket-a ;;
+  "s3api list-object-versions") echo '{"Versions":[{"Key":"k","VersionId":"v"}]}' ;;
+  "sts get-caller-identity") echo 111111111111 ;;
+  "ecr list-images") echo '[]' ;;
+esac
+"""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "aws"), "w") as f:
+                f.write(stub)
+            os.chmod(os.path.join(d, "aws"), 0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], AWS_REGION="eu-west-1", RUNNER_TEMP=d)
+            for side in ("source", "dest"):
+                r = subprocess.run(["bash", os.path.join(HERE, "teardown-cleanup.sh"), "clean", side],
+                                   env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, (side, r.stderr))
+                self.assertIn("Bucket bucket-a: deleted", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
