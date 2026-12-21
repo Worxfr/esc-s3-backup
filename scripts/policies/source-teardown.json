@@ -1,0 +1,97 @@
+{
+ "Version": "2012-10-17",
+ "Statement": [
+  {
+   "Sid": "CdkBootstrapRoles",
+   "Effect": "Allow",
+   "Action": "sts:AssumeRole",
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-deploy-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-file-publishing-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-image-publishing-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-lookup-role-${ACCOUNT}-${REGION}"
+   ]
+  },
+  {
+   "Sid": "Describe",
+   "Effect": "Allow",
+   "Action": "cloudformation:DescribeStacks",
+   "Resource": "*"
+  },
+  {
+   "Sid": "InventoryOwnStack",
+   "Effect": "Allow",
+   "Action": "cloudformation:DescribeStackResources",
+   "Resource": "arn:${PARTITION}:cloudformation:${REGION}:${ACCOUNT}:stack/EscBackupSource/*"
+  },
+  {
+   "Sid": "EcrImagesOfTheBootstrapRepo",
+   "Effect": "Allow",
+   "Action": [
+    "ecr:ListImages",
+    "ecr:BatchDeleteImage"
+   ],
+   "Resource": "arn:${PARTITION}:ecr:${REGION}:${ACCOUNT}:repository/cdk-escbkp-container-assets-*"
+  },
+  {
+   "Sid": "KmsRead",
+   "Effect": "Allow",
+   "Action": "kms:DescribeKey",
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
+  },
+  {
+   "Sid": "EmptyAndDeleteTheUnlockedBuckets",
+   "Effect": "Allow",
+   "Action": [
+    "s3:ListBucket",
+    "s3:ListBucketVersions",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:DeleteBucket"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:s3:::esc-backup-src-*",
+    "arn:${PARTITION}:s3:::esc-backup-src-*/*",
+    "arn:${PARTITION}:s3:::escbackupsource-*",
+    "arn:${PARTITION}:s3:::escbackupsource-*/*"
+   ]
+  },
+  {
+   "Sid": "ListBucketNames",
+   "Effect": "Allow",
+   "Action": "s3:ListAllMyBuckets",
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverIam",
+   "Effect": "Deny",
+   "Action": [
+    "iam:*",
+    "organizations:*",
+    "account:*"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverTouchTheLockPolicyOrKeys",
+   "Effect": "Deny",
+   "Action": [
+    "s3:BypassGovernanceRetention",
+    "s3:PutObjectRetention",
+    "s3:PutObjectLegalHold",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:PutBucketPolicy",
+    "s3:DeleteBucketPolicy",
+    "kms:ScheduleKeyDeletion",
+    "kms:DisableKey",
+    "kms:PutKeyPolicy"
+   ],
+   "Resource": "*"
+  }
+ ]
+}

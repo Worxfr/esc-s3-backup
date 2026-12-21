@@ -1,0 +1,116 @@
+{
+ "Version": "2012-10-17",
+ "Statement": [
+  {
+   "Sid": "CdkBootstrapRoles",
+   "Effect": "Allow",
+   "Action": "sts:AssumeRole",
+   "Resource": [
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-deploy-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-file-publishing-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-image-publishing-role-${ACCOUNT}-${REGION}",
+    "arn:${PARTITION}:iam::${ACCOUNT}:role/cdk-escbkp-lookup-role-${ACCOUNT}-${REGION}"
+   ]
+  },
+  {
+   "Sid": "Describe",
+   "Effect": "Allow",
+   "Action": "cloudformation:DescribeStacks",
+   "Resource": "*"
+  },
+  {
+   "Sid": "InventoryOwnStack",
+   "Effect": "Allow",
+   "Action": "cloudformation:DescribeStackResources",
+   "Resource": "arn:${PARTITION}:cloudformation:${REGION}:${ACCOUNT}:stack/EscBackupDest/*"
+  },
+  {
+   "Sid": "EcrImagesOfTheBootstrapRepo",
+   "Effect": "Allow",
+   "Action": [
+    "ecr:ListImages",
+    "ecr:BatchDeleteImage"
+   ],
+   "Resource": "arn:${PARTITION}:ecr:${REGION}:${ACCOUNT}:repository/cdk-escbkp-container-assets-*"
+  },
+  {
+   "Sid": "KmsRead",
+   "Effect": "Allow",
+   "Action": "kms:DescribeKey",
+   "Resource": "arn:${PARTITION}:kms:${REGION}:${ACCOUNT}:key/*",
+   "Condition": {
+    "StringEquals": {
+     "aws:ResourceTag/Project": "esc-s3-backup"
+    }
+   }
+  },
+  {
+   "Sid": "EmptyAndDeleteBucketsS3EnforcesTheLock",
+   "Effect": "Allow",
+   "Action": [
+    "s3:ListBucket",
+    "s3:ListBucketVersions",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:DeleteBucket",
+    "s3:GetObjectRetention",
+    "s3:GetBucketObjectLockConfiguration"
+   ],
+   "Resource": [
+    "arn:${PARTITION}:s3:::esc-backup-dst-*",
+    "arn:${PARTITION}:s3:::esc-backup-dst-*/*",
+    "arn:${PARTITION}:s3:::escbackupdest-*",
+    "arn:${PARTITION}:s3:::escbackupdest-*/*"
+   ]
+  },
+  {
+   "Sid": "DeleteProjectLogGroups",
+   "Effect": "Allow",
+   "Action": "logs:DeleteLogGroup",
+   "Resource": [
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:EscBackupDest-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/vpc/esc-backup-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/esc-backup-*",
+    "arn:${PARTITION}:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/EscBackupDest-*"
+   ]
+  },
+  {
+   "Sid": "ListBucketNames",
+   "Effect": "Allow",
+   "Action": "s3:ListAllMyBuckets",
+   "Resource": "*"
+  },
+  {
+   "Sid": "LogGroupsList",
+   "Effect": "Allow",
+   "Action": "logs:DescribeLogGroups",
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverIam",
+   "Effect": "Deny",
+   "Action": [
+    "iam:*",
+    "organizations:*",
+    "account:*"
+   ],
+   "Resource": "*"
+  },
+  {
+   "Sid": "NeverTouchTheLockPolicyOrKeys",
+   "Effect": "Deny",
+   "Action": [
+    "s3:BypassGovernanceRetention",
+    "s3:PutObjectRetention",
+    "s3:PutObjectLegalHold",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:PutBucketPolicy",
+    "s3:DeleteBucketPolicy",
+    "kms:ScheduleKeyDeletion",
+    "kms:DisableKey",
+    "kms:PutKeyPolicy"
+   ],
+   "Resource": "*"
+  }
+ ]
+}

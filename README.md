@@ -206,9 +206,19 @@ The code only knows the bucket it makes. To back up a bucket you already have, c
 
 ## Cleanup
 
-The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deleting the stacks does not remove everything.
+The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deleting the stacks does not remove everything. The `teardown` workflow does the safe part for you. It never runs by itself.
 
-1. Set the five variables that `cdk destroy` needs (the app stops without them), then delete the stacks, the ESC one first. They are in two partitions, so run one `cdk destroy` per side, each with its own profile and region (the CloudFormation console works too):
+1. One time, before the first teardown: run `scripts/setup-oidc.sh` again for each side (same `SIDE`, `PROFILE`, `REPO` as for the deploy). It creates a second role per side, `esc-s3-backup-<side>-github-teardown`, with its own policy (`scripts/policies/<side>-teardown.json`), and sets the repo secrets `SRC_TEARDOWN_ROLE_ARN` and `DST_TEARDOWN_ROLE_ARN`. The deploy role gets no delete rights. The teardown role trusts only the `production` environment and only the file `teardown.yml` on `main`.
+2. Run it: Actions, `teardown`, Run workflow, type `destroy esc-s3-backup`. Or `gh workflow run teardown.yml -f confirm='destroy esc-s3-backup'`. Any other text stops the run before it touches AWS. It runs on `main` only, in the `production` environment (so a required reviewer, if you set one, approves each side), and it shares the deploy concurrency groups, so it never runs next to a deploy.
+3. What it does, ESC side first, then the commercial side: `cdk destroy` of the stack, then it empties and deletes the buckets that are not locked (the source bucket, the access-log buckets), deletes the log groups and the job images, and prints what is left.
+
+   | Left after the run | Why | When it can go |
+   |---|---|---|
+   | Backup bucket and its access-log bucket | Object Lock (governance, 30 days) and the bucket policy deny. The role cannot bypass them. S3 refuses to delete a locked version. | Run the workflow again after the date it prints (the end of the newest lock). It then empties and deletes both buckets. The access logs wait on purpose: they are the audit trail of the locked bucket. |
+   | The KMS keys (source, backup, log) | The key policy lets only the CloudFormation execution role and the break-glass role schedule deletion. | After the backup bucket is gone, run with the break-glass role: `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. The workflow prints the ids. A key costs about EUR 1 a month until then. |
+   | OIDC providers, deploy and teardown roles, policies, `CDKToolkit-escbkp`, the bootstrap bucket and repository | A workflow cannot delete the role it runs with. | Last step below. |
+
+   If the workflow fails, read the failing step, fix it and run it again: every step can be repeated. Manual fallback for the stacks, one `cdk destroy` per side with its own profile and region (the CloudFormation console works too). Set the five variables the app needs first:
 
    | Variable | How to get it |
    |---|---|
@@ -227,11 +237,8 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    AWS_PROFILE=<commercial admin profile> AWS_REGION=$SRC_REGION npx cdk destroy EscBackupSource
    ```
 
-2. What stays after that (all `RETAIN`): the source bucket and its access-log bucket, the backup bucket and its log bucket, and the KMS keys (source, backup, log).
-   An early test deploy also left one access-logs bucket in the ESC account that no stack owns (`escbackupdest-accesslogs8b620eca-ovzg2rf23eso`, it holds old access logs and has no Object Lock). If you find a bucket like it that is not in `aws cloudformation describe-stack-resources --stack-name EscBackupDest`, remove it with `aws s3 rb s3://<bucket> --force` (ESC profile and region).
-3. The backup bucket cannot be emptied for 30 days. Object Lock (governance) blocks deletes, and the bucket policy denies the bypass to everyone except the break-glass role (with its path and tag). Wait for the retention to end, or use the break-glass role (see Break-glass). Then empty the bucket (all versions) and delete it.
-4. KMS keys: the key policies block a deletion except for the CloudFormation execution role and the break-glass role. With the break-glass role run `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. A key costs about EUR 1 a month until it is gone.
-5. Leftovers of `setup-oidc.sh`. Run this once per side: `SIDE=source` with the commercial profile and region, then `SIDE=dest` with the ESC profile, region and `PARTITION=aws-eusc`.
+4. An early test deploy also left one access-logs bucket in the ESC account that no stack owns (`escbackupdest-accesslogs8b620eca-ovzg2rf23eso`, no Object Lock). The workflow finds buckets by the name prefixes of this project and removes it with the others. By hand: `aws s3 rb s3://<bucket> --force` (ESC profile and region).
+5. Last, by you (leftovers of `setup-oidc.sh`). Run this once per side: `SIDE=source` with the commercial profile and region, then `SIDE=dest` with the ESC profile, region and `PARTITION=aws-eusc`.
 
    ```bash
    AWS="aws --profile <admin profile of this side> --region <region of this side>"
@@ -241,7 +248,9 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    $AWS ecr delete-repository --force --repository-name cdk-escbkp-container-assets-$ACCOUNT-$REGION
    $AWS cloudformation delete-stack --stack-name CDKToolkit-escbkp
    $AWS cloudformation wait stack-delete-complete --stack-name CDKToolkit-escbkp
-   # the deploy role, then the policies (extra policy versions must go first)
+   # the teardown role (detach its policy first), the deploy role, then the policies (extra policy versions must go first)
+   $AWS iam detach-role-policy --role-name esc-s3-backup-$SIDE-github-teardown --policy-arn arn:$PARTITION:iam::$ACCOUNT:policy/esc-s3-backup-$SIDE-teardown
+   $AWS iam delete-role --role-name esc-s3-backup-$SIDE-github-teardown
    $AWS iam delete-role-policy --role-name esc-s3-backup-$SIDE-github-deploy --policy-name deploy
    $AWS iam delete-role --role-name esc-s3-backup-$SIDE-github-deploy
    for p in $($AWS iam list-policies --scope Local --query "Policies[?starts_with(PolicyName,'esc-s3-backup-$SIDE-')].Arn" --output text); do

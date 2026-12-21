@@ -1,0 +1,38 @@
+# actionlint checks every workflow (it runs shellcheck on each `run:` step). shellcheck checks the scripts.
+name: Lint workflows and scripts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  # sha256 of actionlint_1.7.12_linux_amd64.tar.gz, from the release's checksums file
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+
+      - name: Install actionlint (checksum verified)
+        run: |
+          curl -sSfL -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+
+      - name: actionlint
+        run: ./actionlint -color
+
+      # The runner image ships shellcheck. Warnings and errors fail the job. setup-oidc.sh keeps its unquoted $AWS on purpose
+      # (it holds a command with options), so only the severity "warning" and above is enforced.
+      - name: shellcheck
+        run: shellcheck --severity=warning scripts/*.sh
