@@ -43,6 +43,7 @@ empty_bucket() {
     n=$(jq '.Objects | length' "$req")
     if [ "$n" -gt 0 ]; then
       res=$(aws s3api delete-objects --bucket "$b" --delete "file://$req" --output json)
+      res=${res:-'{}'} # Quiet: true prints nothing when every delete worked
       errs=$((errs + $(jq '(.Errors // []) | length' <<<"$res")))
     fi
     token=$(jq -r '.NextToken // empty' <<<"$page")
