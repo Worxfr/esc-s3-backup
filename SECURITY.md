@@ -14,5 +14,5 @@ Only the latest commit of `main`.
 
 ## Scope
 
-In scope: the CDK code, the IAM policies in `scripts/policies/`, the deploy workflow, and the Batch job and dispatcher code.
+In scope: the CDK code, the IAM policies in `scripts/policies/`, the deploy and teardown workflows, `scripts/` (including `force-destroy.sh`), and the Batch job and dispatcher code.
 Out of scope: what an administrator of the AWS account can do by design. The README section "What an account admin can still do" lists it.

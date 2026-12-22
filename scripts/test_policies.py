@@ -281,5 +281,93 @@ esac
                 self.assertIn("Bucket bucket-a: deleted", r.stdout)
 
 
+class ForceDestroy(unittest.TestCase):
+    """scripts/force-destroy.sh with a stubbed aws: a dry run changes nothing, and acting needs the typed confirmation."""
+    STUB = r"""#!/bin/bash
+echo "$*" >> "$STUB_LOG"
+shift 4 # --profile P --region R
+case "$1 $2" in
+  "sts get-caller-identity") echo '{"Account":"111111111111","Arn":"arn:aws:sts::111111111111:assumed-role/esc-backup-admin/me"}' ;;
+  "s3api list-buckets") printf 'esc-backup-dst-111111111111-eusc-de-east-1-v2\tescbackupdest-accesslogs-abc\tunrelated-bucket\n' ;;
+  "s3api head-bucket") exit 255 ;;
+  "s3api list-object-versions") echo '{"Versions":[{"Key":"k","VersionId":"v"}]}' ;;
+  "cloudformation describe-stacks") case "$*" in *EscBackupDest*) echo CREATE_COMPLETE ;; *) exit 255 ;; esac ;;
+  "logs describe-log-groups") case "$*" in *EscBackupDest-*) echo EscBackupDest-JobLogs ;; esac ;;
+  "ecr describe-repositories") printf 'cdk-escbkp-container-assets-1-r\tother-repo\n' ;;
+  "iam list-roles") echo '{"Roles":[
+    {"RoleName":"esc-s3-backup-dest-github-deploy","Path":"/","AssumeRolePolicyDocument":{}},
+    {"RoleName":"esc-backup-copy-job","Path":"/","AssumeRolePolicyDocument":{}},
+    {"RoleName":"esc-backup-admin","Path":"/","AssumeRolePolicyDocument":{}},
+    {"RoleName":"esc-backup-break-glass","Path":"/break-glass/","AssumeRolePolicyDocument":{}},
+    {"RoleName":"other-ci","Path":"/","AssumeRolePolicyDocument":{"s":"arn:aws:iam::1:oidc-provider/token.actions.githubusercontent.com"}}]}' ;;
+  "iam list-policies") echo arn:aws:iam::111111111111:policy/esc-s3-backup-dest-boundary ;;
+  "iam list-open-id-connect-providers") echo arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com ;;
+  "kms list-keys") echo key1 ;;
+  "kms list-resource-tags") echo 1 ;;
+  "kms describe-key") echo Enabled ;;
+  "kms list-aliases") echo alias/esc-backup-dst ;;
+esac
+exit 0
+"""
+    CONFIRM = "force destroy esc-s3-backup\n"
+
+    def run_script(self, args, stdin=""):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "aws"), "w") as f:
+                f.write(self.STUB)
+            os.chmod(os.path.join(d, "aws"), 0o755)
+            log = os.path.join(d, "calls.log")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("SRC_", "DST_"))}
+            env.update(PATH=d + os.pathsep + env["PATH"], STUB_LOG=log)
+            r = subprocess.run(["bash", os.path.join(HERE, "force-destroy.sh"), *args],
+                               env=env, input=stdin, capture_output=True, text=True)
+            calls = []
+            if os.path.exists(log):
+                with open(log) as f:
+                    calls = f.read().splitlines()
+        return r, calls
+
+    ARGS = ["--side", "dest", "--dst-profile", "p", "--dst-region", "r"]
+    MUTATING = ("delete-", "schedule-", "abort-", "put-", "detach-", "cancel-", "remove-")
+
+    def changes(self, calls):
+        return [c for c in calls if c.split()[2].startswith(self.MUTATING)]
+
+    def test_dry_run_changes_nothing(self):
+        r, calls = self.run_script(self.ARGS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.changes(calls), [])
+        self.assertIn("would: schedule KMS key key1", r.stdout)
+        self.assertIn("would: delete IAM role esc-s3-backup-dest-github-deploy", r.stdout)
+        self.assertNotIn("unrelated-bucket", r.stdout)
+        self.assertNotIn("break-glass", "".join(c for c in r.stdout.splitlines() if "would:" in c))
+
+    def test_yes_needs_the_typed_confirmation(self):
+        for typed in ("", "yes\n", "force destroy\n"):
+            r, calls = self.run_script([*self.ARGS, "--yes"], typed)
+            self.assertEqual(r.returncode, 1, typed)
+            self.assertEqual(self.changes(calls), [], typed)
+
+    def test_confirmed_run_bypasses_governance_and_spares_break_glass_and_caller(self):
+        r, calls = self.run_script([*self.ARGS, "--yes"], self.CONFIRM)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)  # the GitHub provider stays: another role trusts it
+        self.assertTrue(any("s3api delete-objects" in c and "--bypass-governance-retention" in c for c in calls))
+        self.assertTrue(any("s3api delete-bucket --bucket esc-backup-dst-" in c for c in calls))
+        self.assertTrue(any("kms schedule-key-deletion --key-id key1 --pending-window-in-days 7" in c for c in calls))
+        self.assertTrue(any("iam delete-role --role-name esc-s3-backup-dest-github-deploy" in c for c in calls))
+        self.assertFalse(any("esc-backup-break-glass" in c and "delete" in c for c in calls))
+        self.assertFalse(any("delete-role --role-name esc-backup-admin" in c for c in calls))
+        self.assertFalse(any("delete-open-id-connect-provider" in c for c in calls))
+        self.assertIn("still trusted by other roles (other-ci)", r.stdout)
+        self.assertFalse(any("legal-hold" in c for c in calls))
+
+    def test_flags_are_required(self):
+        r, calls = self.run_script(["--side", "dest"])
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

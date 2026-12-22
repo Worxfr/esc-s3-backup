@@ -31,7 +31,7 @@ Prices read on 2026-12-17. Estimate only, not a quote. Taxes are not included. F
 | CloudWatch Logs ingestion | ESC | GB x price | EUR 0.6217 per GB | [ESC CloudWatch pricing](https://www.aws.eu/cloudwatch/pricing/) |
 | CloudWatch Logs storage (retention 1 year) | ESC | GB-month x price | EUR 0.0320 per GB-month | same |
 | VPC flow logs (all traffic of the job VPC, KMS-encrypted log group, 30 d) | ESC | GB x CloudWatch Logs ingestion price | EUR 0.6217 per GB ingested, storage EUR 0.0320 per GB-month. About 4 KB of flow records per job, so a few MB a month | same as CloudWatch Logs |
-| CloudWatch alarms (2 standard alarms) | ESC | EUR per alarm-month | EUR 0.0987 | same |
+| CloudWatch alarms (2 standard alarms: Lambda errors in the ESC, dead-letter queue in the commercial account, priced here at the ESC rate) | both | EUR per alarm-month | EUR 0.0987 | same |
 | SNS email notifications | ESC | emails x price | EUR 19.74 per million. The alarm sends none in a normal month | [ESC SNS pricing](https://www.aws.eu/sns/pricing/) |
 | EventBridge scheduled rules (2 rules) and the failed-job rule | ESC | invocations x price | EUR 0 | [ESC EventBridge pricing](https://www.aws.eu/eventbridge/pricing/) |
 | Access-log buckets (365 d) | both | GB-month x S3 Standard price | as the S3 storage lines | as the S3 lines |

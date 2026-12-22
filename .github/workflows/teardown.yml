@@ -6,7 +6,8 @@
 #   Its policy cannot touch IAM, the Object Lock, the bucket policy or key deletion.
 # What stays, on purpose, and is printed at the end of each job: locked backup objects (Object Lock, 30 days, governance),
 # the KMS keys (their key policy lets only the break-glass role schedule deletion), the OIDC providers, the deploy and teardown
-# roles, CDKToolkit-escbkp. README, "Cleanup", has the last commands for the owner.
+# roles, CDKToolkit-escbkp. README, "Cleanup", has the last commands for the owner, and scripts/force-destroy.sh (run by hand, see
+# "Force destroy" there) removes the rest, locked backup included when the governance lock can be bypassed.
 name: teardown
 
 on:
