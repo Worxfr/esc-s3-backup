@@ -89,6 +89,7 @@ Why not DataSync: it cannot read an S3 bucket of another partition without a lon
 
 ## Security
 - GitHub to AWS by OIDC only. The deploy roles trust one subject: the `production` environment of this repo. That environment allows `main` only. A required reviewer is optional: with one, a push to `main` waits in GitHub until the reviewer approves it. Installs (`npm ci --ignore-scripts`, `pip --require-hashes`) run in the `test` job, which has no `id-token` permission. The deploy jobs only unpack its artifact.
+- A second role per side, `esc-s3-backup-<side>-github-teardown`, is used only by the `teardown` workflow. Its trust accepts the `production` environment and the file `teardown.yml` on `main`. Its policy can delete the project's buckets, log groups and job images, and denies IAM, Object Lock changes, bucket policy changes and key deletion. The deploy role has no delete rights.
 - Own CDK bootstrap (qualifier `escbkp`) and own least-privilege CloudFormation execution policies. Shared roles are not touched.
 - The CloudFormation execution role cannot make an admin role. It can create or change a role only if the role carries the permissions boundary `esc-s3-backup-<side>-boundary` (made by `scripts/setup-oidc.sh`). The boundary denies `iam:*`, and on the ESC side it denies deletes and Object Lock changes. CDK puts the boundary on every role. KMS, EC2 and Batch rights of that role are limited by the `Project` tag or the `esc-backup-*` name, and `iam:PassRole` is limited by `iam:PassedToService`.
 - The reader role `esc-backup-reader` trusts only the ESC job role (`sub`), one audience and one source region. It is read-only, with an explicit deny on writes. The dispatcher Lambda role has its own commercial role, `esc-backup-dispatch-reader`, which can only read the queue depth. The trust is on the role ARN in the token `sub`: an ESC admin who recreates the job role could assume the reader. The token has no role id claim, so this is accepted here. Use an ESC service control policy in production.
@@ -96,12 +97,12 @@ Why not DataSync: it cannot read an S3 bucket of another partition without a lon
 - Object Lock stays in governance mode (30 days), so the demo can be cleaned up. The bucket policy denies `s3:BypassGovernanceRetention`, `s3:PutObjectRetention` and `s3:PutObjectLegalHold` on objects, and `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy` and `s3:PutBucketObjectLockConfiguration` on the bucket, to everyone except the CloudFormation execution role and the break-glass role. The KMS key policies (backup key, log key, source key) deny `kms:ScheduleKeyDeletion`, `kms:PutKeyPolicy` and `kms:DisableKey` the same way. The CloudFormation execution role has no `kms:ScheduleKeyDeletion`, and on the ESC side it has no `iam:UpdateAssumeRolePolicy` (the roles have fixed service trusts). See Break-glass below.
 - Logs: the log groups are KMS-encrypted. The ESC VPC has an S3 gateway endpoint and flow logs (30 days, encrypted). The default security group has no rules. The container has a read-only root file system, and its base image is pinned by digest.
 - Network: the job runs in public subnets of its own VPC, with a public IPv4 address. There is no NAT gateway, because it costs money all day. The security group has no inbound rule and allows outbound 443 only. The trade-off: a public address per running job (billed per hour). Only S3 has a private path (the gateway endpoint). The public address stays for now. For production, use private subnets with interface endpoints (ECR, logs, STS, Batch) and restrict the egress.
-- Buckets: KMS, versioning, public access blocked, TLS only, access logs. Actions are pinned by SHA.
+- Buckets: the source and backup buckets have KMS, versioning, public access blocked, TLS only and access logs. The access-log buckets use S3-managed encryption (server access logging cannot write to a KMS bucket), expire logs after 365 days and are not versioned. Actions are pinned by SHA.
 - Deploy model (one maintainer): the `main` branch needs a pull request and the checks `test` and `gitleaks`, with 0 approvals, and the repo admin can bypass this. The `production` environment has no required reviewer, by the owner's choice, so a merge to `main` deploys by itself. Whoever can merge to `main` can therefore change the infrastructure code and deploy it, within the limits of the boundary and the exec policies above. With several maintainers, ask for 1 or more approvals, remove the admin bypass, add a required reviewer on `production`, and keep [`CODEOWNERS`](.github/CODEOWNERS) on `infra/`, `scripts/` and `.github/`.
 
 ## Break-glass
 
-One IAM role is exempt from the lock, bucket policy and key protections above: `esc-backup-break-glass`, under the path `/break-glass/` (ARN `arn:<partition>:iam::<account>:role/break-glass/esc-backup-break-glass`), and it must carry the tag `BreakGlass=esc-s3-backup`. A role with the same name at the root, or without the tag, is denied like everyone else. The path also keeps the role out of the `esc-backup-*` names that the deploy may touch. The code never creates the role, so nobody can use it by default. To use it, an admin of the account creates it (a trust to a named person, an MFA condition and a short session), does the one thing needed (for example `s3:PutObjectRetention` on an object, `s3:DeleteBucketPolicy`, or `kms:ScheduleKeyDeletion` to remove the demo), then deletes the role. Do this on the side that needs it (commercial for the source key, ESC for the backup bucket and keys). The policies match the role by ARN and tag, so it works although it does not exist while idle. Every use shows in CloudTrail. Normal changes go through the deploy, because the CloudFormation execution role is exempt too.
+One IAM role is exempt from the lock, bucket policy and key protections above: `esc-backup-break-glass`, under the path `/break-glass/` (ARN `arn:<partition>:iam::<account>:role/break-glass/esc-backup-break-glass`), and it must carry the tag `BreakGlass=esc-s3-backup`. A role with the same name at the root, or without the tag, is denied like everyone else. The path also keeps the role out of the `esc-backup-*` names that the deploy may touch. The code never creates the role, so nobody can use it by default. To use it, an admin of the account creates it (a trust to a named person, an MFA condition and a short session), does the one thing needed (for example `s3:PutObjectRetention` on an object, `s3:DeleteBucketPolicy`, or `kms:ScheduleKeyDeletion` to remove the demo), then deletes the role. Do this on the side that needs it (commercial for the source key, ESC for the backup bucket and keys). The policies match the role by ARN and tag, so it works although it does not exist while idle. Every use shows in CloudTrail. Normal changes go through the deploy, because the CloudFormation execution role is exempt too. [`scripts/force-destroy.sh`](scripts/force-destroy.sh) needs this role on the ESC side (see "Force destroy" in Cleanup).
 
 ### What an account admin can still do
 
@@ -158,7 +159,7 @@ This builds its own empty source bucket and its own backup bucket. It does not t
    REPO=$REPO SIDE=dest   PROFILE=my-esc-admin        ./scripts/setup-oidc.sh
    ```
 
-   It creates the GitHub OIDC provider, the deploy role, the permissions boundary, the exec policies and the CDK bootstrap (qualifier `escbkp`). It sets the secrets `SRC_*` / `DST_*` (account id, role ARN) and the variables `SRC_REGION` / `DST_REGION` on your fork. Defaults: `eu-central-1` and `eusc-de-east-1`. Override with `REGION=` on each run.
+   It creates the GitHub OIDC provider, the deploy role, the teardown role, the permissions boundary, the exec policies and the CDK bootstrap (qualifier `escbkp`). It sets the secrets `SRC_ACCOUNT_ID`, `SRC_AWS_ROLE_ARN`, `SRC_TEARDOWN_ROLE_ARN` and the `DST_` equivalents, and the variables `SRC_REGION` / `DST_REGION`, on your fork. Defaults: `eu-central-1` and `eusc-de-east-1`. Override with `REGION=` on each run.
 
 5. Set the issuer host as a secret:
 
@@ -206,7 +207,7 @@ The code only knows the bucket it makes. To back up a bucket you already have, c
 
 ## Cleanup
 
-The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deleting the stacks does not remove everything. The `teardown` workflow does the safe part for you. It never runs by itself.
+The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deleting the stacks does not remove everything. The `teardown` workflow does the safe part for you. It never runs by itself. When it cannot finish (a locked backup you decided to destroy, a leftover role), see "Force destroy" at the end of this section.
 
 1. One time, before the first teardown: run `scripts/setup-oidc.sh` again for each side (same `SIDE`, `PROFILE`, `REPO` as for the deploy). It creates a second role per side, `esc-s3-backup-<side>-github-teardown`, with its own policy (`scripts/policies/<side>-teardown.json`), and sets the repo secrets `SRC_TEARDOWN_ROLE_ARN` and `DST_TEARDOWN_ROLE_ARN`. The deploy role gets no delete rights. The teardown role trusts only the `production` environment and only the file `teardown.yml` on `main`.
 2. Run it: Actions, `teardown`, Run workflow, type `destroy esc-s3-backup`. Or `gh workflow run teardown.yml -f confirm='destroy esc-s3-backup'`. Any other text stops the run before it touches AWS. It runs on `main` only, in the `production` environment (so a required reviewer, if you set one, approves each side), and it shares the deploy concurrency groups, so it never runs next to a deploy.
@@ -215,7 +216,7 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    | Left after the run | Why | When it can go |
    |---|---|---|
    | Backup bucket and its access-log bucket | Object Lock (governance, 30 days) and the bucket policy deny. The role cannot bypass them. S3 refuses to delete a locked version. | Run the workflow again after the date it prints (the end of the newest lock). It then empties and deletes both buckets. The access logs wait on purpose: they are the audit trail of the locked bucket. |
-   | The KMS keys (source, backup, log) | The key policy lets only the CloudFormation execution role and the break-glass role schedule deletion. | After the backup bucket is gone, run with the break-glass role: `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. The workflow prints the ids. A key costs about EUR 1 a month until then. |
+   | The KMS keys (source, backup, log) | The key policy lets only the CloudFormation execution role and the break-glass role schedule deletion. | After the backup bucket is gone, or with `scripts/force-destroy.sh` (below), run with the break-glass role: `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`. The workflow prints the ids while the stack still exists. When the stack is already gone, find the keys by the tag `Project=esc-s3-backup` (`aws kms list-keys`, `aws kms list-resource-tags`). A key costs about EUR 1 a month until then. |
    | OIDC providers, deploy and teardown roles, policies, `CDKToolkit-escbkp`, the bootstrap bucket and repository | A workflow cannot delete the role it runs with. | Last step below. |
 
    If the workflow fails, read the failing step, fix it and run it again: every step can be repeated. Manual fallback for the stacks, one `cdk destroy` per side with its own profile and region (the CloudFormation console works too). Set the five variables the app needs first:
@@ -237,8 +238,8 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    AWS_PROFILE=<commercial admin profile> AWS_REGION=$SRC_REGION npx cdk destroy EscBackupSource
    ```
 
-4. An early test deploy also left one access-logs bucket in the ESC account that no stack owns (`escbackupdest-accesslogs8b620eca-ovzg2rf23eso`, no Object Lock). The workflow finds buckets by the name prefixes of this project and removes it with the others. By hand: `aws s3 rb s3://<bucket> --force` (ESC profile and region).
-5. Last, by you (leftovers of `setup-oidc.sh`). Run this once per side: `SIDE=source` with the commercial profile and region, then `SIDE=dest` with the ESC profile, region and `PARTITION=aws-eusc`.
+4. Buckets that no stack owns (for example from a deploy that failed halfway) are found by the name prefixes `esc-backup-src-`, `esc-backup-dst-`, `escbackupsource-` and `escbackupdest-`, and the workflow removes the unlocked ones with the others. By hand: `aws s3 rb s3://<bucket> --force` (profile and region of that side).
+5. Last, by you (leftovers of `setup-oidc.sh`). `scripts/force-destroy.sh` does this step too (below). By hand, run this once per side: `SIDE=source` with the commercial profile and region, then `SIDE=dest` with the ESC profile, region and `PARTITION=aws-eusc`.
 
    ```bash
    AWS="aws --profile <admin profile of this side> --region <region of this side>"
@@ -261,14 +262,51 @@ The stacks keep data on purpose (`RETAIN`), and the backup is locked, so deletin
    done
    ```
 
-   The bootstrap asset bucket `cdk-escbkp-assets-<account>-<region>` is versioned and stays after the stack is gone. Delete all its object versions (`aws s3api delete-objects`), then `$AWS s3 rb s3://cdk-escbkp-assets-$ACCOUNT-$REGION`. On the commercial side also run `aws iam delete-open-id-connect-provider --open-id-connect-provider-arn arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com`, if nothing else uses it. In GitHub: `gh secret delete <name>` and `gh variable delete <name>` for each one, and delete the `production` environment (Settings, Environments).
-6. Orphan KMS keys of early test deploys (ESC account, tagged `Project=esc-s3-backup`, owned by no stack). Two were scheduled for deletion on 2026-12-18 (7 days). One key (description `Encrypts the log groups of the ESC backup`, no alias) is protected by its own key policy: only the break-glass role can delete it. If you find a key like it that is not in `aws cloudformation describe-stack-resources --stack-name EscBackupDest`, run this with the break-glass role:
+   The bootstrap asset bucket `cdk-escbkp-assets-<account>-<region>` is versioned and stays after the stack is gone. Delete all its object versions (`aws s3api delete-objects`), then `$AWS s3 rb s3://cdk-escbkp-assets-$ACCOUNT-$REGION`. On both sides also remove the GitHub OIDC provider `arn:$PARTITION:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com` (`setup-oidc.sh` creates it on each side), if nothing else uses it. In GitHub: `gh secret delete <name>` and `gh variable delete <name>` for each one, and delete the `production` environment (Settings, Environments).
+6. Orphan KMS keys (owned by no stack, for example from a deploy that failed halfway; tagged `Project=esc-s3-backup`). The stack's own keys have the aliases `alias/esc-backup-src`, `alias/esc-backup-dst` and `alias/esc-backup-logs`. Find the others with `aws kms list-keys`, `aws kms describe-key` and `aws kms list-resource-tags`, check against `aws cloudformation describe-stack-resources --stack-name <stack>`, then run this with the break-glass role of that side:
 
    ```bash
    aws kms schedule-key-deletion --key-id <key id> --pending-window-in-days 7
    ```
 
-   The stack's own keys have the aliases `alias/esc-backup-dst` and `alias/esc-backup-logs`. Find the others with `aws kms list-keys`, `aws kms describe-key` and `aws kms list-resource-tags`. A key scheduled for deletion costs nothing. The orphan costs EUR 1 a month until it is gone.
+   A key scheduled for deletion costs nothing. A key left behind costs about EUR 1 a month.
+
+### Force destroy
+
+> [!CAUTION]
+> **Data loss.** [`scripts/force-destroy.sh`](scripts/force-destroy.sh) deletes the backup objects, the buckets, the KMS keys and the IAM and OIDC setup of both accounts, so the backup cannot be read again. Only a KMS key can be recovered, and only during its 7 to 30 day deletion window (`aws kms cancel-key-deletion`). Use it only when the `teardown` workflow cannot finish the job, typically because the backup bucket is still under Object Lock and you decided to destroy the locked backup anyway.
+
+The owner runs it from a terminal, never from a workflow. There are no default profiles or regions.
+
+```bash
+# 1. Dry run: lists everything, changes nothing.
+scripts/force-destroy.sh --dst-profile <ESC profile> --dst-region <ESC region> --src-profile <commercial profile> --src-region <commercial region>
+# 2. Act: the same command with --yes. It prints the plan, then asks you to type: force destroy esc-s3-backup
+scripts/force-destroy.sh --dst-profile <ESC profile> --dst-region <ESC region> --src-profile <commercial profile> --src-region <commercial region> --yes
+```
+
+The profiles and regions can also come from `DST_PROFILE`, `DST_REGION`, `SRC_PROFILE` and `SRC_REGION`. `--side dest` or `--side source` runs one side. `--kms-days N` sets the key deletion window (7 to 30, default 7). The output holds account ids: do not paste it in public.
+
+What it does, per side, in this order (ESC first): deletes the CloudFormation stack if it still exists; empties and deletes the project buckets (found by name prefix: `esc-backup-dst-`, `esc-backup-src-`, `escbackupdest-`, `escbackupsource-`, and `cdk-escbkp-assets-<account>-<region>`), the access-log buckets last; deletes the project log groups and the `cdk-escbkp-container-assets-*` ECR repositories; deletes `CDKToolkit-escbkp`; deletes the project IAM roles (`esc-s3-backup-<side>-github-*`, `esc-backup-*`, `EscBackup*`, `cdk-escbkp-*`) and policies (`esc-s3-backup-<side>-*`); deletes the OIDC provider of the ESC issuer, and the GitHub one unless another role still trusts it; schedules the KMS keys tagged `Project=esc-s3-backup` for deletion and removes their aliases. It is idempotent, goes on after an error and ends with a list of what is left. Exit code 0 means nothing is left, 3 means something is left.
+
+What it does not do:
+
+- It cannot bypass Object Lock COMPLIANCE mode. Nobody can, root included.
+- Governance-locked versions are deleted with `--bypass-governance-retention`. Legal holds are left in place and reported, unless you add `--remove-legal-holds`.
+- It keeps the KMS keys while a data bucket is still there, because the key is needed to read it. Run it again once the bucket is gone.
+- It never deletes the break-glass role (delete it yourself afterwards), the role it runs as, a GitHub OIDC provider that another role trusts, or anything in GitHub (secrets, variables, the `production` environment).
+- A stack stuck in `DELETE_FAILED`, and resources such a stack left behind other than the ones above, are reported at best. Fix the stack first, then run it again.
+- Emptying lists every object version, so a bucket with tens of millions of versions takes long. Expire them with an S3 lifecycle rule first.
+
+Permissions the profile needs:
+
+| Side | Needed |
+|---|---|
+| ESC | The break-glass role of the account (see Break-glass). The bucket policy and the key policies let only that role and the CloudFormation execution role use `s3:BypassGovernanceRetention` and `kms:ScheduleKeyDeletion`. For the cleanup, give the role `s3:*` on the project buckets, `kms:ListKeys`, `kms:ListResourceTags`, `kms:DescribeKey`, `kms:ListAliases`, `kms:DeleteAlias`, `kms:ScheduleKeyDeletion`, and the rights in the last line. |
+| Commercial | An admin profile. The source bucket has no Object Lock. The source key policy also lets only the break-glass role schedule deletion, so use that role here too if you want the key gone. |
+| Both | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`, `DeleteStack`; `s3:ListAllMyBuckets`, `ListBucket`, `ListBucketVersions`, `ListBucketMultipartUploads`, `AbortMultipartUpload`, `DeleteObject`, `DeleteObjectVersion`, `DeleteBucket`; `s3:PutObjectLegalHold` (only with `--remove-legal-holds`); `logs:DescribeLogGroups`, `DeleteLogGroup`; `ecr:DescribeRepositories`, `DeleteRepository`; the IAM list, detach and delete actions for roles, policies, policy versions and OIDC providers. An account admin profile has all of them. |
+
+After it ran, delete the break-glass role, the GitHub secrets and variables and the `production` environment by hand.
 
 ## Cost
 
